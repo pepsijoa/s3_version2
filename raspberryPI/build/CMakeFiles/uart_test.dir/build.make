@@ -53,10 +53,10 @@ RM = /usr/bin/cmake -E rm -f
 EQUALS = =
 
 # The top-level source directory on which CMake was run.
-CMAKE_SOURCE_DIR = /home/kkw/s3project/raspberryPI
+CMAKE_SOURCE_DIR = /home/s3/s3git/raspberryPI
 
 # The top-level build directory on which CMake was run.
-CMAKE_BINARY_DIR = /home/kkw/s3project/raspberryPI/build
+CMAKE_BINARY_DIR = /home/s3/s3git/raspberryPI/build
 
 # Include any dependencies generated for this target.
 include CMakeFiles/uart_test.dir/depend.make
@@ -73,46 +73,46 @@ CMakeFiles/uart_test.dir/codegen:
 .PHONY : CMakeFiles/uart_test.dir/codegen
 
 CMakeFiles/uart_test.dir/src/main.cpp.o: CMakeFiles/uart_test.dir/flags.make
-CMakeFiles/uart_test.dir/src/main.cpp.o: /home/kkw/s3project/raspberryPI/src/main.cpp
+CMakeFiles/uart_test.dir/src/main.cpp.o: /home/s3/s3git/raspberryPI/src/main.cpp
 CMakeFiles/uart_test.dir/src/main.cpp.o: CMakeFiles/uart_test.dir/compiler_depend.ts
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/kkw/s3project/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_1) "Building CXX object CMakeFiles/uart_test.dir/src/main.cpp.o"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/uart_test.dir/src/main.cpp.o -MF CMakeFiles/uart_test.dir/src/main.cpp.o.d -o CMakeFiles/uart_test.dir/src/main.cpp.o -c /home/kkw/s3project/raspberryPI/src/main.cpp
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/s3/s3git/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_1) "Building CXX object CMakeFiles/uart_test.dir/src/main.cpp.o"
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/uart_test.dir/src/main.cpp.o -MF CMakeFiles/uart_test.dir/src/main.cpp.o.d -o CMakeFiles/uart_test.dir/src/main.cpp.o -c /home/s3/s3git/raspberryPI/src/main.cpp
 
 CMakeFiles/uart_test.dir/src/main.cpp.i: cmake_force
 	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Preprocessing CXX source to CMakeFiles/uart_test.dir/src/main.cpp.i"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -E /home/kkw/s3project/raspberryPI/src/main.cpp > CMakeFiles/uart_test.dir/src/main.cpp.i
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -E /home/s3/s3git/raspberryPI/src/main.cpp > CMakeFiles/uart_test.dir/src/main.cpp.i
 
 CMakeFiles/uart_test.dir/src/main.cpp.s: cmake_force
 	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Compiling CXX source to assembly CMakeFiles/uart_test.dir/src/main.cpp.s"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/kkw/s3project/raspberryPI/src/main.cpp -o CMakeFiles/uart_test.dir/src/main.cpp.s
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/s3/s3git/raspberryPI/src/main.cpp -o CMakeFiles/uart_test.dir/src/main.cpp.s
 
 CMakeFiles/uart_test.dir/src/uart_manager.cpp.o: CMakeFiles/uart_test.dir/flags.make
-CMakeFiles/uart_test.dir/src/uart_manager.cpp.o: /home/kkw/s3project/raspberryPI/src/uart_manager.cpp
+CMakeFiles/uart_test.dir/src/uart_manager.cpp.o: /home/s3/s3git/raspberryPI/src/uart_manager.cpp
 CMakeFiles/uart_test.dir/src/uart_manager.cpp.o: CMakeFiles/uart_test.dir/compiler_depend.ts
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/kkw/s3project/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_2) "Building CXX object CMakeFiles/uart_test.dir/src/uart_manager.cpp.o"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/uart_test.dir/src/uart_manager.cpp.o -MF CMakeFiles/uart_test.dir/src/uart_manager.cpp.o.d -o CMakeFiles/uart_test.dir/src/uart_manager.cpp.o -c /home/kkw/s3project/raspberryPI/src/uart_manager.cpp
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/s3/s3git/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_2) "Building CXX object CMakeFiles/uart_test.dir/src/uart_manager.cpp.o"
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/uart_test.dir/src/uart_manager.cpp.o -MF CMakeFiles/uart_test.dir/src/uart_manager.cpp.o.d -o CMakeFiles/uart_test.dir/src/uart_manager.cpp.o -c /home/s3/s3git/raspberryPI/src/uart_manager.cpp
 
 CMakeFiles/uart_test.dir/src/uart_manager.cpp.i: cmake_force
 	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Preprocessing CXX source to CMakeFiles/uart_test.dir/src/uart_manager.cpp.i"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -E /home/kkw/s3project/raspberryPI/src/uart_manager.cpp > CMakeFiles/uart_test.dir/src/uart_manager.cpp.i
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -E /home/s3/s3git/raspberryPI/src/uart_manager.cpp > CMakeFiles/uart_test.dir/src/uart_manager.cpp.i
 
 CMakeFiles/uart_test.dir/src/uart_manager.cpp.s: cmake_force
 	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Compiling CXX source to assembly CMakeFiles/uart_test.dir/src/uart_manager.cpp.s"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/kkw/s3project/raspberryPI/src/uart_manager.cpp -o CMakeFiles/uart_test.dir/src/uart_manager.cpp.s
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/s3/s3git/raspberryPI/src/uart_manager.cpp -o CMakeFiles/uart_test.dir/src/uart_manager.cpp.s
 
 CMakeFiles/uart_test.dir/src/protocol.cpp.o: CMakeFiles/uart_test.dir/flags.make
-CMakeFiles/uart_test.dir/src/protocol.cpp.o: /home/kkw/s3project/raspberryPI/src/protocol.cpp
+CMakeFiles/uart_test.dir/src/protocol.cpp.o: /home/s3/s3git/raspberryPI/src/protocol.cpp
 CMakeFiles/uart_test.dir/src/protocol.cpp.o: CMakeFiles/uart_test.dir/compiler_depend.ts
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/kkw/s3project/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_3) "Building CXX object CMakeFiles/uart_test.dir/src/protocol.cpp.o"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/uart_test.dir/src/protocol.cpp.o -MF CMakeFiles/uart_test.dir/src/protocol.cpp.o.d -o CMakeFiles/uart_test.dir/src/protocol.cpp.o -c /home/kkw/s3project/raspberryPI/src/protocol.cpp
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --progress-dir=/home/s3/s3git/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_3) "Building CXX object CMakeFiles/uart_test.dir/src/protocol.cpp.o"
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -MD -MT CMakeFiles/uart_test.dir/src/protocol.cpp.o -MF CMakeFiles/uart_test.dir/src/protocol.cpp.o.d -o CMakeFiles/uart_test.dir/src/protocol.cpp.o -c /home/s3/s3git/raspberryPI/src/protocol.cpp
 
 CMakeFiles/uart_test.dir/src/protocol.cpp.i: cmake_force
 	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Preprocessing CXX source to CMakeFiles/uart_test.dir/src/protocol.cpp.i"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -E /home/kkw/s3project/raspberryPI/src/protocol.cpp > CMakeFiles/uart_test.dir/src/protocol.cpp.i
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -E /home/s3/s3git/raspberryPI/src/protocol.cpp > CMakeFiles/uart_test.dir/src/protocol.cpp.i
 
 CMakeFiles/uart_test.dir/src/protocol.cpp.s: cmake_force
 	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green "Compiling CXX source to assembly CMakeFiles/uart_test.dir/src/protocol.cpp.s"
-	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/kkw/s3project/raspberryPI/src/protocol.cpp -o CMakeFiles/uart_test.dir/src/protocol.cpp.s
+	/usr/bin/c++ $(CXX_DEFINES) $(CXX_INCLUDES) $(CXX_FLAGS) -S /home/s3/s3git/raspberryPI/src/protocol.cpp -o CMakeFiles/uart_test.dir/src/protocol.cpp.s
 
 # Object files for target uart_test
 uart_test_OBJECTS = \
@@ -129,7 +129,7 @@ uart_test: CMakeFiles/uart_test.dir/src/protocol.cpp.o
 uart_test: CMakeFiles/uart_test.dir/build.make
 uart_test: CMakeFiles/uart_test.dir/compiler_depend.ts
 uart_test: CMakeFiles/uart_test.dir/link.txt
-	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --bold --progress-dir=/home/kkw/s3project/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_4) "Linking CXX executable uart_test"
+	@$(CMAKE_COMMAND) -E cmake_echo_color "--switch=$(COLOR)" --green --bold --progress-dir=/home/s3/s3git/raspberryPI/build/CMakeFiles --progress-num=$(CMAKE_PROGRESS_4) "Linking CXX executable uart_test"
 	$(CMAKE_COMMAND) -E cmake_link_script CMakeFiles/uart_test.dir/link.txt --verbose=$(VERBOSE)
 
 # Rule to build all files generated by this target.
@@ -141,6 +141,6 @@ CMakeFiles/uart_test.dir/clean:
 .PHONY : CMakeFiles/uart_test.dir/clean
 
 CMakeFiles/uart_test.dir/depend:
-	cd /home/kkw/s3project/raspberryPI/build && $(CMAKE_COMMAND) -E cmake_depends "Unix Makefiles" /home/kkw/s3project/raspberryPI /home/kkw/s3project/raspberryPI /home/kkw/s3project/raspberryPI/build /home/kkw/s3project/raspberryPI/build /home/kkw/s3project/raspberryPI/build/CMakeFiles/uart_test.dir/DependInfo.cmake "--color=$(COLOR)"
+	cd /home/s3/s3git/raspberryPI/build && $(CMAKE_COMMAND) -E cmake_depends "Unix Makefiles" /home/s3/s3git/raspberryPI /home/s3/s3git/raspberryPI /home/s3/s3git/raspberryPI/build /home/s3/s3git/raspberryPI/build /home/s3/s3git/raspberryPI/build/CMakeFiles/uart_test.dir/DependInfo.cmake "--color=$(COLOR)"
 .PHONY : CMakeFiles/uart_test.dir/depend
 

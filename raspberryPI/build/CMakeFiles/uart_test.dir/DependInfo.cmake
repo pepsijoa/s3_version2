@@ -8,9 +8,9 @@ set(CMAKE_DEPENDS_LANGUAGES
 
 # The set of dependency files which are needed:
 set(CMAKE_DEPENDS_DEPENDENCY_FILES
-  "/home/kkw/s3project/raspberryPI/src/main.cpp" "CMakeFiles/uart_test.dir/src/main.cpp.o" "gcc" "CMakeFiles/uart_test.dir/src/main.cpp.o.d"
-  "/home/kkw/s3project/raspberryPI/src/protocol.cpp" "CMakeFiles/uart_test.dir/src/protocol.cpp.o" "gcc" "CMakeFiles/uart_test.dir/src/protocol.cpp.o.d"
-  "/home/kkw/s3project/raspberryPI/src/uart_manager.cpp" "CMakeFiles/uart_test.dir/src/uart_manager.cpp.o" "gcc" "CMakeFiles/uart_test.dir/src/uart_manager.cpp.o.d"
+  "/home/s3/s3git/raspberryPI/src/main.cpp" "CMakeFiles/uart_test.dir/src/main.cpp.o" "gcc" "CMakeFiles/uart_test.dir/src/main.cpp.o.d"
+  "/home/s3/s3git/raspberryPI/src/protocol.cpp" "CMakeFiles/uart_test.dir/src/protocol.cpp.o" "gcc" "CMakeFiles/uart_test.dir/src/protocol.cpp.o.d"
+  "/home/s3/s3git/raspberryPI/src/uart_manager.cpp" "CMakeFiles/uart_test.dir/src/uart_manager.cpp.o" "gcc" "CMakeFiles/uart_test.dir/src/uart_manager.cpp.o.d"
   "" "uart_test" "gcc" "CMakeFiles/uart_test.dir/link.d"
   )
 

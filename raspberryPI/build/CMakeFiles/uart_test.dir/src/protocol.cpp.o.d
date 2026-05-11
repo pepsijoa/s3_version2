@@ -1,8 +1,6 @@
 CMakeFiles/uart_test.dir/src/protocol.cpp.o: \
- /home/kkw/s3project/raspberryPI/src/protocol.cpp \
- /usr/include/stdc-predef.h \
- /home/kkw/s3project/raspberryPI/src/protocol.h \
- /usr/include/c++/14/cstdint \
+ /home/s3/s3git/raspberryPI/src/protocol.cpp /usr/include/stdc-predef.h \
+ /home/s3/s3git/raspberryPI/src/protocol.h /usr/include/c++/14/cstdint \
  /usr/include/aarch64-linux-gnu/c++/14/bits/c++config.h \
  /usr/include/aarch64-linux-gnu/c++/14/bits/os_defines.h \
  /usr/include/features.h /usr/include/features-time64.h \

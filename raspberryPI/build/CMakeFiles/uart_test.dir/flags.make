@@ -4,7 +4,7 @@
 # compile CXX with /usr/bin/c++
 CXX_DEFINES = 
 
-CXX_INCLUDES = -I/home/kkw/s3project/raspberryPI/src
+CXX_INCLUDES = -I/home/s3/s3git/raspberryPI/src
 
-CXX_FLAGS = -g -std=c++17 -Wall -Wextra -Wpedantic
+CXX_FLAGS = -std=c++17 -Wall -Wextra -Wpedantic
 

@@ -1,7 +1,6 @@
 CMakeFiles/uart_test.dir/src/uart_manager.cpp.o: \
- /home/kkw/s3project/raspberryPI/src/uart_manager.cpp \
- /usr/include/stdc-predef.h \
- /home/kkw/s3project/raspberryPI/src/uart_manager.h \
+ /home/s3/s3git/raspberryPI/src/uart_manager.cpp \
+ /usr/include/stdc-predef.h /home/s3/s3git/raspberryPI/src/uart_manager.h \
  /usr/include/c++/14/cstdint \
  /usr/include/aarch64-linux-gnu/c++/14/bits/c++config.h \
  /usr/include/aarch64-linux-gnu/c++/14/bits/os_defines.h \
@@ -135,9 +134,8 @@ CMakeFiles/uart_test.dir/src/uart_manager.cpp.o: \
  /usr/include/c++/14/bits/stl_vector.h \
  /usr/include/c++/14/bits/stl_bvector.h \
  /usr/include/c++/14/bits/vector.tcc /usr/include/c++/14/array \
- /usr/include/c++/14/compare \
- /home/kkw/s3project/raspberryPI/src/protocol.h /usr/include/fcntl.h \
- /usr/include/aarch64-linux-gnu/bits/fcntl.h \
+ /usr/include/c++/14/compare /home/s3/s3git/raspberryPI/src/protocol.h \
+ /usr/include/fcntl.h /usr/include/aarch64-linux-gnu/bits/fcntl.h \
  /usr/include/aarch64-linux-gnu/bits/fcntl-linux.h \
  /usr/include/aarch64-linux-gnu/bits/types/struct_iovec.h \
  /usr/include/linux/falloc.h /usr/include/aarch64-linux-gnu/bits/stat.h \
