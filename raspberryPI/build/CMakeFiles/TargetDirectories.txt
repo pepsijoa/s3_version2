@@ -1,7 +1,0 @@
-/home/s3/s3git/raspberryPI/build/CMakeFiles/uart_test.dir
-/home/s3/s3git/raspberryPI/build/CMakeFiles/edit_cache.dir
-/home/s3/s3git/raspberryPI/build/CMakeFiles/rebuild_cache.dir
-/home/s3/s3git/raspberryPI/build/CMakeFiles/list_install_components.dir
-/home/s3/s3git/raspberryPI/build/CMakeFiles/install.dir
-/home/s3/s3git/raspberryPI/build/CMakeFiles/install/local.dir
-/home/s3/s3git/raspberryPI/build/CMakeFiles/install/strip.dir
