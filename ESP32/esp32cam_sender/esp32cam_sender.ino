@@ -1,28 +1,23 @@
 // ============================================================
 //  esp32cam_sender.ino
-//  역할: 카메라 캡처 → RPi로 HTTP POST 전송
+//  역할: 카메라 캡처 → UART Serial2 → node_signal ESP32 → RPi 전달
 //
-//  ── 업로드 전 수정 ───────────────────────────
-//  WIFI_SSID, WIFI_PASSWORD 를 본인 WiFi로 수정
+//  배선:
+//    ESP32-CAM  GPIO17 (TX2) ── node_signal GPIO16 (RX, UART2)
+//    ESP32-CAM  GND           ── node_signal GND
+//
+//  데이터 흐름:
+//    ESP32-CAM → [raw JPEG] → node_signal (투명 브리지) → RPi /dev/ttyAMA5
 // ============================================================
 
 #include "esp_camera.h"
-#include <WiFi.h>
-#include <HTTPClient.h>
 
-// ── WiFi 설정 ─────────────────────────────────
-#define WIFI_SSID      "wifi 이름"
-#define WIFI_PASSWORD  "wifi 비번"
-
-// ── RPi 서버 주소 ─────────────────────────────
-#define RPI_IP    "s3.local" //호스트네임.local
-#define RPI_PORT  5000
-#define RPI_URL   "http://" RPI_IP ":" STR(RPI_PORT) "/image"
-#define STR(x)    STR2(x)
-#define STR2(x)   #x
+// ── UART 설정 ─────────────────────────────────
+#define UART_TX_PIN          17      // Serial2 TX (GPIO17) → node_signal GPIO16
+#define UART_BAUD            921600  // ~87ms / 8KB frame (5fps 충분)
 
 // ── 캡처 주기 (ms) ───────────────────────────
-#define CAPTURE_INTERVAL_MS  500
+#define CAPTURE_INTERVAL_MS  200     // 5fps
 
 // ── AI-Thinker ESP32-CAM 핀 고정 ─────────────
 #define PWDN_GPIO_NUM     32
@@ -67,16 +62,10 @@ void initCamera() {
     config.xclk_freq_hz = 20000000;
     config.pixel_format = PIXFORMAT_JPEG;
 
-    // PSRAM 있으면 고화질, 없으면 저화질
-    if (psramFound()) {
-        config.frame_size   = FRAMESIZE_VGA;   // 640x480
-        config.jpeg_quality = 12;
-        config.fb_count     = 2;
-    } else {
-        config.frame_size   = FRAMESIZE_QVGA;  // 320x240
-        config.jpeg_quality = 20;
-        config.fb_count     = 1;
-    }
+    // ArUco 인식에는 QVGA 충분, UART 대역폭 절약
+    config.frame_size   = FRAMESIZE_QVGA;  // 320×240
+    config.jpeg_quality = 15;
+    config.fb_count     = 1;
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) {
@@ -87,56 +76,22 @@ void initCamera() {
 }
 
 void setup() {
-    Serial.begin(115200);
-    delay(500);
-    Serial.println("\n=== ESP32-CAM boot ===");
-
+    // Serial2: TX=GPIO17 (→ node_signal GPIO16), RX 불필요
+    Serial2.begin(UART_BAUD, SERIAL_8N1, -1, UART_TX_PIN);
     initCamera();
-
-    // WiFi 연결
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-    Serial.print("[WiFi] 연결 중");
-    while (WiFi.status() != WL_CONNECTED) {
-        delay(500);
-        Serial.print(".");
-    }
-    Serial.printf("\n[WiFi] 연결됨: %s\n", WiFi.localIP().toString().c_str());
-    Serial.printf("[WiFi] RPi 서버: http://%s:%d/image\n", RPI_IP, RPI_PORT);
 }
 
 void loop() {
     if (millis() - lastCapture < CAPTURE_INTERVAL_MS) return;
     lastCapture = millis();
 
-    // 카메라 캡처
     camera_fb_t* fb = esp_camera_fb_get();
-    if (!fb) {
-        Serial.println("[CAM] 캡처 실패");
-        return;
-    }
+    if (!fb) return;
 
-    // HTTP POST
-    if (WiFi.status() == WL_CONNECTED) {
-        HTTPClient http;
-        char url[64];
-        snprintf(url, sizeof(url), "http://%s:%d/image", RPI_IP, RPI_PORT);
-
-        http.begin(url);
-        http.addHeader("Content-Type", "image/jpeg");
-        http.setTimeout(3000);
-
-        int httpCode = http.POST(fb->buf, fb->len);
-
-        if (httpCode == 200) {
-            Serial.printf("[HTTP] 전송 성공: %d bytes\n", fb->len);
-        } else {
-            Serial.printf("[HTTP] 전송 실패: %d\n", httpCode);
-        }
-        http.end();
-    } else {
-        Serial.println("[WiFi] 연결 끊김, 재연결 시도");
-        WiFi.reconnect();
-    }
+    // JPEG는 0xFFD8(SOI)로 시작, 0xFFD9(EOI)로 끝남
+    // RPi aruco_cam_receiver.py 가 이 패턴으로 프레임 경계 자동 파싱
+    Serial2.write(fb->buf, fb->len);
+    Serial2.flush();
 
     esp_camera_fb_return(fb);
 }

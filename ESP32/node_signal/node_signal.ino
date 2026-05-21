@@ -30,6 +30,14 @@
 
 UartComm uartComm;
 
+// ── 카메라 브리지 (UART2) ──────────────────
+// ESP32-CAM GPIO17(TX) → node_signal GPIO16(RX)
+// node_signal GPIO17(TX) → RPi GPIO15(RX, ttyAMA5)
+#define CAM_RX_PIN   16
+#define CAM_TX_PIN   17
+#define CAM_BAUD     921600
+HardwareSerial camBridge(2);  // UART2
+
 // ── LED 핀 ───────────────────────────────────
 #define CAR_RED_LED    13
 #define CAR_YELLOW_LED 14
@@ -266,6 +274,13 @@ void setup() {
     uartComm.setCtrlFwdCallback(onCtrlFwd);
     uartComm.begin();
 
+    // 카메라 브리지 UART2 초기화
+    // RX 버퍼 2KB 로 늘려 초당 ~180KB 속도에서 버퍼 오버플로 방지
+    camBridge.setRxBufferSize(2048);
+    camBridge.begin(CAM_BAUD, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
+    Serial.printf("[CAM BRIDGE] RX=GPIO%d TX=GPIO%d %d baud\n",
+                  CAM_RX_PIN, CAM_TX_PIN, CAM_BAUD);
+
     uwb_signal_init(NODE_ID);
 
     Serial.println("=== Ready ===");
@@ -273,6 +288,16 @@ void setup() {
 
 // ── loop ─────────────────────────────────────
 void loop() {
+    // 0. 카메라 브리지: ESP32-CAM(GPIO16 RX) → RPi(GPIO17 TX)
+    //    프로토콜 래핑 없이 raw JPEG 바이트를 직접 전달
+    {
+        uint8_t cbuf[256];
+        int n = 0;
+        while (camBridge.available() && n < (int)sizeof(cbuf)) {
+            cbuf[n++] = camBridge.read();
+        }
+        if (n > 0) camBridge.write(cbuf, n);
+    }
     // 1. UART (RPi 통신)
     uartComm.process();
 

@@ -1,83 +1,90 @@
-# UWB 삼변측량 기반 차량 위치 추적 시스템
+# UWB 기반 신호등 연동 차량 제어 시스템
 
-> Raspberry Pi (중앙 모니터) ↔ 신호등 ESP32 ×3 (UART) ↔ 차량 ESP32 ×1 (UWB)
+> Raspberry Pi (중앙) ↔ 신호등 ESP32 ×1 (UART) ↔ 차량 ESP32 ×1 (UWB) + ESP32-CAM (UART 브리지)
 
-DWM1000 UWB 모듈을 활용한 실시간 차량 위치 추적 + 신호등 자동 제어 시스템입니다.
+DWM1000 UWB 모듈을 활용한 신호등 FSM 제어 + ArUco 마커 기반 보행자/응급 차량 감지 + 차량 자동 모터 제어 시스템입니다.
 
 ---
 
 ## 시스템 구성
 
 ```
-              차량 ESP32 (독립, RPi 미연결)
-              [DWM1000 + Motor + WiFi AP]
-                 /       |        \
-           UWB  /   UWB  |   UWB   \
-              /          |           \
-  신호등 ESP32-1   신호등 ESP32-2   신호등 ESP32-3
-  [DWM1000]        [DWM1000]        [DWM1000]
-       |                |                |
-   UART(PL011)     UART(PL011)     UART(PL011)
-       |                |                |
-       └────────  Raspberry Pi  ─────────┘
-               (중앙 위치 계산기 / 모니터)
+  ESP32-CAM                    신호등 ESP32-1 (node_signal)
+  [AI-Thinker]                 [DWM1000 + LED FSM]
+  GPIO17(TX) ─921600baud──→    GPIO16(RX, UART2)
+                               GPIO17(TX, UART2) ─921600baud──→  RPi GPIO15
+                               GPIO25(TX, UART1) ←──────────────  RPi UART2
+                               GPIO26(RX, UART1) ──────────────→  RPi UART2
+                                       │
+                                  UWB (Proto-B)
+                                       │
+                               차량 ESP32 (node_car)
+                               [DWM1000 + Motor + WiFi AP]
+
+  Raspberry Pi (중앙)
+    /dev/ttyAMA5 ← 카메라 JPEG 수신 (node_signal 브리지)
+    /dev/ttyAMA2 ↔ node_signal UART 프로토콜 (신호등 제어)
+    ArUco 감지 → CMD_CTRL_FWD → node_signal → UWB → node_car
 ```
 
 | 구성 요소 | 사양 |
 |-----------|------|
 | **호스트** | Raspberry Pi 4/5, Linux, C++17 |
-| **신호등 노드 ×3** | ESP32 + DWM1000 UWB + UART (Arduino) |
+| **신호등 노드 ×1** | ESP32 + DWM1000 UWB + UART1(RPi) + UART2(CAM 브리지) (Arduino) |
 | **차량 노드 ×1** | ESP32 + DWM1000 UWB + TB6612FNG 모터 + WiFi AP (Arduino) |
+| **카메라 노드 ×1** | AI-Thinker ESP32-CAM + OV2640 + UART(GPIO17) (Arduino) |
 
 ### 데이터 흐름
 
-1. **위치 추적**: 차량 ↔ 신호등 ×3 (UWB 거리 측정) → 신호등 → UART → RPi (삼변측량)
-2. **자동 제어**: RPi → UART → 신호등 → UWB → 차량 (모터 속도 변경)
-3. **수동 제어**: 스마트폰 → WiFi AP → 차량 WebServer (HTTP)
+1. **카메라 수신**: ESP32-CAM → UART(GPIO17) → node_signal 브리지 → UART → RPi `/dev/ttyAMA5`
+2. **ArUco 감지**: RPi가 JPEG 파싱 → OpenCV ArUco → 마커 ID 감지
+3. **신호 제어**: RPi → UART → node_signal (CMD_CTRL_FWD) → FSM 전환
+4. **자동 모터**: node_signal → UWB(signal_state) → node_car → 신호에 따라 정지/감속/출발
+5. **수동 제어**: 스마트폰 → WiFi AP → node_car WebServer (HTTP)
 
 ---
 
 ## 디렉토리 구조
 
 ```
-s3project/
+s3git/
 ├── CLAUDE.md                  # AI 코딩 에이전트 프로젝트 헌장
 ├── README.md                  # (이 파일)
 ├── preCode/                   # 이전 프로젝트 참조 코드 (수정 금지)
 │
 ├── raspberryPI/               # RPi 중앙 서버 (Remote SSH 빌드)
 │   ├── CMakeLists.txt
+│   ├── aruco_cam_receiver.py  # UART JPEG 수신 + ArUco 감지 + 신호등 명령 (운용)
 │   ├── scripts/
 │   │   └── setup_uart.sh      # UART overlay + udev 설치
 │   ├── udev/
 │   │   └── 99-esp32-uart.rules
 │   └── src/
-│       ├── main.cpp           # epoll 루프 + 삼변측량 계산
+│       ├── main.cpp           # epoll 루프
 │       ├── uart_manager.h/cpp # epoll 이벤트 루프
 │       └── protocol.h/cpp     # CRC-8 룩업 테이블 / FSM 파서
 │
 └── ESP32/                     # ESP32 노드 (Arduino IDE 빌드)
-    ├── node_template/         # 신호등 노드 ×3 공통 스케치
-    │   ├── node_template.ino
-    │   ├── uart_comm.h/cpp    # UART1 래퍼 (GPIO 25/26)
+    ├── INTEGRATION_PLAN.md    # 통합 설계 계획서
+    │
+    ├── node_signal/           # 신호등 노드 ×1
+    │   ├── node_signal.ino    # FSM + LED + UWB signal_state + UART1(RPi) + UART2(CAM 브리지)
+    │   ├── uart_comm.h/cpp    # UART1 래퍼 (GPIO25=TX, GPIO26=RX)
     │   ├── protocol.h/cpp     # CRC-8 FSM 파서
+    │   └── uwb_signal.h/cpp   # UWB signal_state 송수신
+    │
+    ├── node_car/              # 차량 노드 ×1
+    │   ├── node_car.ino       # UWB 태그 + 모터 + WiFi AP + signal_state 구독
     │   ├── uwb_comm.h/cpp     # DWM1000 UWB 래퍼
-    │   └── uwb_protocol.h/cpp # CRC-16 토픽 파서
+    │   ├── motor_ctrl.h/cpp   # MCPWM + TB6612FNG
+    │   └── web_server.h/cpp   # WiFi AP + WebServer
     │
-    ├── node_signal/           # 신호등 노드 실제 구현 (node_template 확장)
-    │   ├── node_signal.ino    # FSM + LED + UWB signal_state + UART
-    │   ├── uart_comm.h/cpp    # UART1 래퍼 (GPIO 25/26)
-    │   ├── protocol.h/cpp     # CRC-8 FSM 파서
-    │   ├── uwb_signal.h/cpp   # UWB signal_state 송수신
-    │   └── (uwb_signal 관련)
+    ├── esp32cam_sender/       # ESP32-CAM 운용 펌웨어
+    │   └── esp32cam_sender.ino  # JPEG 캡처 → UART2(GPIO17) → node_signal
     │
-    └── node_car/              # 차량 노드 ×1
-        ├── node_car.ino
-        ├── uwb_comm.h/cpp     # DWM1000 UWB 래퍼
-        ├── uwb_protocol.h/cpp # CRC-16 토픽 파서
-        ├── motor_ctrl.h/cpp   # MCPWM + TB6612FNG
-        ├── web_server.h/cpp   # WiFi AP + WebServer
-        └── fsm_mode.h/cpp     # FSM 제어 모드
+    └── esp32cam_aruco_test/   # ESP32-CAM ↔ RPi ArUco 통합 테스트
+        ├── esp32cam_aruco_test.ino  # 상세 로그 포함 테스트 펌웨어
+        └── aruco_uart_test.cpp      # RPi C++ 단독 테스트 (UART 수신 + ArUco 로그)
 ```
 
 ---
@@ -87,10 +94,11 @@ s3project/
 ### 하드웨어
 
 - Raspberry Pi 4 또는 5
-- ESP32 Dev Module × 4
-- DWM1000 UWB 모듈 × 4
-- TB6612FNG 모터 드라이버 × 1
-- DC 모터 × 1
+- ESP32 Dev Module ×2 (신호등×1, 차량×1)
+- AI-Thinker ESP32-CAM ×1
+- DWM1000 UWB 모듈 ×2 (node_signal, node_car)
+- TB6612FNG 모터 드라이버 ×1
+- DC 모터 ×1
 - 점퍼 와이어, 브레드보드
 
 ### 소프트웨어
@@ -98,23 +106,43 @@ s3project/
 | 환경 | 필수 설치 |
 |------|----------|
 | **Raspberry Pi** | `cmake` (≥ 3.16), `g++` (C++17 지원), `git` |
+| **Raspberry Pi (ArUco)** | `libopencv-dev libopencv-contrib-dev` |
 | **로컬 PC** | Arduino IDE 2.x, `esp32 by Espressif` 보드 패키지, `DW1000Ng` 라이브러리 |
 
 ---
 
 ## 핀 연결
 
-### RPi ↔ 신호등 ESP32 (UART)
+### RPi ↔ node_signal ESP32 — UART1 (신호등 프로토콜)
 
 > TX↔RX 교차 연결. RPi / ESP32 모두 3.3V 로직이므로 레벨 시프터 불필요.
 
-| RPi UART | RPi TX (BCM) | RPi RX (BCM) | ESP32 UART0 RX | ESP32 UART0 TX | 대상 |
-|----------|:------------:|:------------:|:--------------:|:--------------:|------|
-| UART2 | GPIO 0 | GPIO 1 | GPIO 16 | GPIO 17 | 신호등 1 |
-| UART3 | GPIO 4 | GPIO 5 | GPIO 16 | GPIO 17 | 신호등 2 |
-| UART4 | GPIO 8 | GPIO 9 | GPIO 16 | GPIO 17 | 신호등 3 |
+| RPi UART overlay | RPi TX (BCM) | RPi RX (BCM) | node_signal RX | node_signal TX | 비고 |
+|-----------------|:------------:|:------------:|:--------------:|:--------------:|------|
+| `dtoverlay=uart2` | GPIO 0 | GPIO 1 | GPIO **26** | GPIO **25** | 신호등 (UART1) |
 
-**+ 각 ESP32의 GND ↔ RPi GND 반드시 연결**
+> node_signal `uart_comm.h`: `UART_TX_PIN=25`, `UART_RX_PIN=26`
+
+**+ ESP32 GND ↔ RPi GND 반드시 연결**
+
+---
+
+### ESP32-CAM → node_signal → RPi — UART2 (카메라 브리지)
+
+> ESP32-CAM이 직접 RPi에 연결되지 않고, node_signal의 UART2가 투명 브리지 역할
+
+| 연결 구간 | 송신 핀 | 수신 핀 | 속도 | 비고 |
+|----------|:-------:|:-------:|------|------|
+| ESP32-CAM → node_signal | GPIO **17** (TX2) | GPIO **16** (RX, UART2) | 921600 | JPEG 스트림 |
+| node_signal → RPi | GPIO **17** (TX, UART2) | GPIO **15** (RX) | 921600 | `/dev/ttyAMA5` |
+
+RPi `/boot/firmware/config.txt`에 추가 필요:
+```
+dtoverlay=uart2    # node_signal 프로토콜 (기존)
+dtoverlay=uart5    # ESP32-CAM 카메라 수신 (신규)
+```
+
+**+ ESP32-CAM GND ↔ node_signal GND 반드시 연결**
 
 ### 신호등/차량 ESP32 ↔ DWM1000 (SPI)
 
@@ -278,7 +306,71 @@ make -j$(nproc)
 
 ---
 
-## 통신 프로토콜
+### ESP32-CAM — 카메라 노드 (Arduino IDE, 로컬 PC)
+
+ESP32-CAM은 QVGA JPEG 프레임을 921600 baud로 UART 전송합니다.  
+node_signal의 UART2 브리지를 거쳐 RPi `/dev/ttyAMA5`로 도달합니다.
+
+#### 1. 업로드 (프로덕션)
+
+1. `파일` → `열기` → `ESP32/esp32cam_sender/esp32cam_sender.ino`
+2. `도구` → `보드` → `esp32 by Espressif` → **AI Thinker ESP32-CAM**
+3. `도구` → `포트` → ESP32-CAM이 연결된 COM 포트 선택
+4. `스케치` → `업로드` (`Ctrl+U`)
+
+> ESP32-CAM은 자동 리셋 회로가 없는 경우 업로드 시 `GPIO0`을 GND에 연결하고,
+> 업로드 완료 후 GND 연결을 제거하고 재부팅합니다.
+
+#### 2. 업로드 (테스트)
+
+1. `파일` → `열기` → `ESP32/esp32cam_aruco_test/esp32cam_aruco_test.ino`
+2. 이하 동일
+3. USB 시리얼 모니터(115200 baud)에서 전송 프레임 수/바이트/속도 확인 가능
+
+#### 3. 시리얼 모니터 확인 (테스트 펌웨어)
+
+```
+[UART] Serial2 GPIO17 TX 921600 baud
+[CAM] 카메라 초기화 완료 (QVGA, quality=15)
+[FRAME #1] 12843 bytes → 64ms (200fps 목표: 200ms)
+[FRAME #2] 12765 bytes → 66ms
+...
+[ALIVE] 전송 중... 프레임 #10
+```
+
+---
+
+### RPi — ArUco UART 테스트 빌드 (개발/검증용)
+
+#### 1. 빌드
+
+```bash
+sudo apt install libopencv-dev libopencv-contrib-dev
+cd ~/ESP32/esp32cam_aruco_test
+g++ -O2 -o aruco_uart_test aruco_uart_test.cpp $(pkg-config --cflags --libs opencv4)
+```
+
+#### 2. 실행
+
+```bash
+./aruco_uart_test /dev/ttyAMA5
+```
+
+정상 동작 시 출력:
+
+```
+[aruco_uart_test] 포트: /dev/ttyAMA5  921600 baud
+[frame #10] 마커 없음 (12843 bytes)
+[frame #12] 12765 bytes
+★ ARUCO DETECTED  ID=1  시각=14:32:07.821
+   → 시나리오: 보행자 감지 (PED_EXTEND + CAR_RED)
+★ ARUCO DETECTED  ID=2  시각=14:32:12.003
+   → 시나리오: 긴급차량 (EMERGENCY)
+```
+
+`Ctrl+C`로 종료
+
+---
 
 ### Proto-A (UART: RPi ↔ 신호등)
 
