@@ -64,6 +64,9 @@ enum QoS         : uint8_t { AT_MOST_ONCE = 0, AT_LEAST_ONCE = 1, EXACTLY_ONCE =
 const uint8_t START_BYTE = 0x7E;
 const uint8_t END_BYTE   = 0x7F;
 
+// ── 신뢰성 향상: 중복 수신 필터 ───────────────────────────────
+#define RX_REQUIRED_COUNT 2  // 2회 이상 수신 시 처리
+
 // ── FSM 제어 모드 (CLAUDE.md §10) ────────────────────────────
 enum ControlMode : uint8_t { HTTP_CONTROL = 0, MQTT_CONTROL = 1 };
 
@@ -71,14 +74,15 @@ enum ControlMode : uint8_t { HTTP_CONTROL = 0, MQTT_CONTROL = 1 };
 const uint8_t CAR_ID = 6;
 const int UWB_RANGE_FRAME_LEN = 16;
 
+// 캘리브레이션 최적 설정 (64MHz, CODE_9)
 device_configuration_t DEFAULT_CONFIG = {
     false, true, true, true, false,
     SFDMode::STANDARD_SFD,
     Channel::CHANNEL_5,
     DataRate::RATE_850KBPS,
-    PulseFrequency::FREQ_16MHZ,
+    PulseFrequency::FREQ_64MHZ,  // 16MHz → 64MHz (거리 해상도 4배)
     PreambleLength::LEN_256,
-    PreambleCode::CODE_3
+    PreambleCode::CODE_9         // CODE_3 → CODE_9 (64MHz 전용)
 };
 
 // ── 전역 변수 ─────────────────────────────────────────────────
@@ -110,6 +114,16 @@ unsigned long lastMotorUpdate = 0;
 
 // (진단용) RANGE 대기 상태 추적
 static bool waitingForRange = false;
+
+// ── 중복 수신 필터 (RX_REQUIRED_COUNT) ────────────────────────
+struct MessageFilter {
+    uint16_t lastMsgId;
+    uint8_t  count;
+    unsigned long lastTime;
+};
+MessageFilter filterControlled = {0, 0, 0};
+MessageFilter filterMotor      = {0, 0, 0};
+MessageFilter filterLed        = {0, 0, 0};
 
 // ── 함수 원형 선언 ────────────────────────────────────────────
 uint16_t calculateCRC16(uint8_t* data, int len);
@@ -534,7 +548,30 @@ void handlePublish(uint16_t msgId, uint8_t qos, String topic, uint8_t* payload, 
     if (!isSubscribed(topic)) return;
     if (qos == AT_LEAST_ONCE) sendAck(msgId);
 
+    // ── command/controlled: FSM 모드 전환 (필터 적용) ──────────
     if (topic == "command/controlled") {
+        // 중복 수신 필터
+        if (filterControlled.lastMsgId != msgId) {
+            filterControlled.lastMsgId = msgId;
+            filterControlled.count = 1;
+            filterControlled.lastTime = millis();
+            Serial.printf("[FILTER] controlled: msgId=%u count=1/%u (waiting)\n",
+                          msgId, RX_REQUIRED_COUNT);
+            return;
+        } else {
+            filterControlled.count++;
+            if (filterControlled.count < RX_REQUIRED_COUNT) {
+                Serial.printf("[FILTER] controlled: msgId=%u count=%u/%u (waiting)\n",
+                              msgId, filterControlled.count, RX_REQUIRED_COUNT);
+                return;
+            }
+            // 처리 조건 충족
+            Serial.printf("[FILTER] controlled: msgId=%u count=%u/%u (ACCEPTED)\n",
+                          msgId, filterControlled.count, RX_REQUIRED_COUNT);
+            filterControlled.count = 0; // 리셋
+        }
+
+        // 필터 통과 후 처리
         if (len > 0) {
             if (payload[0] == '1' || payload[0] == 1) {
                 controlMode = MQTT_CONTROL;
@@ -543,17 +580,64 @@ void handlePublish(uint16_t msgId, uint8_t qos, String topic, uint8_t* payload, 
                 controlMode = HTTP_CONTROL;
                 Serial.println("[FSM] Mode: HTTP_CONTROL (HTTP ENABLED)");
             }
-            // processMessages() 완료 후 loop()에서 UWB 알림 전송 (즉시 전송 금지)
             pendingModeNotify = true;
             pendingMode = (uint8_t)controlMode;
         }
-    } else if (topic == "command/led") {
+    }
+
+    // ── command/led: LED 제어 (필터 적용) ──────────────────────
+    else if (topic == "command/led") {
+        // 중복 수신 필터
+        if (filterLed.lastMsgId != msgId) {
+            filterLed.lastMsgId = msgId;
+            filterLed.count = 1;
+            filterLed.lastTime = millis();
+            Serial.printf("[FILTER] led: msgId=%u count=1/%u (waiting)\n",
+                          msgId, RX_REQUIRED_COUNT);
+            return;
+        } else {
+            filterLed.count++;
+            if (filterLed.count < RX_REQUIRED_COUNT) {
+                Serial.printf("[FILTER] led: msgId=%u count=%u/%u (waiting)\n",
+                              msgId, filterLed.count, RX_REQUIRED_COUNT);
+                return;
+            }
+            Serial.printf("[FILTER] led: msgId=%u count=%u/%u (ACCEPTED)\n",
+                          msgId, filterLed.count, RX_REQUIRED_COUNT);
+            filterLed.count = 0;
+        }
+
+        // 필터 통과 후 처리
         if (len > 0) {
             bool on = (payload[0] == '1' || payload[0] == 1);
             digitalWrite(2, on ? HIGH : LOW);
             Serial.printf("[CMD] LED %s\n", on ? "ON" : "OFF");
         }
-    } else if (topic == "command/motor") {
+    }
+
+    // ── command/motor: 모터 속도 제어 (필터 적용) ──────────────
+    else if (topic == "command/motor") {
+        // 중복 수신 필터
+        if (filterMotor.lastMsgId != msgId) {
+            filterMotor.lastMsgId = msgId;
+            filterMotor.count = 1;
+            filterMotor.lastTime = millis();
+            Serial.printf("[FILTER] motor: msgId=%u count=1/%u (waiting)\n",
+                          msgId, RX_REQUIRED_COUNT);
+            return;
+        } else {
+            filterMotor.count++;
+            if (filterMotor.count < RX_REQUIRED_COUNT) {
+                Serial.printf("[FILTER] motor: msgId=%u count=%u/%u (waiting)\n",
+                              msgId, filterMotor.count, RX_REQUIRED_COUNT);
+                return;
+            }
+            Serial.printf("[FILTER] motor: msgId=%u count=%u/%u (ACCEPTED)\n",
+                          msgId, filterMotor.count, RX_REQUIRED_COUNT);
+            filterMotor.count = 0;
+        }
+
+        // 필터 통과 후 처리
         if (len > 0) {
             char buf[32];
             int copyLen = (len < 31) ? len : 31;
@@ -564,12 +648,18 @@ void handlePublish(uint16_t msgId, uint8_t qos, String topic, uint8_t* payload, 
             if (speed > 100.0f) speed = 100.0f;
             setTargetSpeed(speed, MQTT_CONTROL);
         }
-    } else if (topic == "command/range_probe") {
+    }
+
+    // ── command/range_probe: 거리 조회 (필터 없음, 즉시 처리) ──
+    else if (topic == "command/range_probe") {
         if (lastComputedRangeMeters >= 0.0f)
             publish("telemetry/range/last", String(lastComputedRangeMeters, 3));
         else
             publish("telemetry/range/last", "-1");
-    } else {
+    }
+
+    // ── 기타 토픽 (필터 없음) ──────────────────────────────────
+    else {
         Serial.printf("[Recv] Topic: %s  PayloadLen: %d\n", topic.c_str(), len);
     }
 }
@@ -632,7 +722,7 @@ void setup() {
     DW1000Ng::applyConfiguration(DEFAULT_CONFIG);
     DW1000Ng::setDeviceAddress(CAR_ID);
     DW1000Ng::setNetworkId(10);
-    DW1000Ng::setAntennaDelay(16436);
+    DW1000Ng::setAntennaDelay(16114);  // 캘리브레이션 실측값 (16436 → 16114)
 
     char msg[128];
     DW1000Ng::getPrintableDeviceIdentifier(msg);

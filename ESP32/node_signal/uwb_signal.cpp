@@ -11,17 +11,20 @@
 #define UWB_PIN_SS     5
 #define UWB_PIN_RST   22
 #define UWB_NETWORK_ID    10
-#define UWB_ANTENNA_DELAY 16436
+#define UWB_ANTENNA_DELAY 16114  // 캘리브레이션 실측값 (16436 → 16114)
 
-// ── 기존 팀과 동일한 DEFAULT_CONFIG ──────────
+// ── 신뢰성 향상: 반복 전송 ───────────────────
+#define TX_REPEAT_COUNT 3  // 동일 메시지 3회 전송
+
+// ── 캘리브레이션 최적 설정 (64MHz, CODE_9) ───
 static device_configuration_t UWB_CONFIG = {
     false, true, true, true, false,
     SFDMode::STANDARD_SFD,
     Channel::CHANNEL_5,
     DataRate::RATE_850KBPS,
-    PulseFrequency::FREQ_16MHZ,
+    PulseFrequency::FREQ_64MHZ,  // 16MHz → 64MHz (거리 해상도 4배)
     PreambleLength::LEN_256,
-    PreambleCode::CODE_3
+    PreambleCode::CODE_9         // CODE_3 → CODE_9 (64MHz 전용)
 };
 
 static uint8_t  s_nodeId   = 0;
@@ -80,23 +83,36 @@ static size_t build_publish(uint8_t* buf, size_t bufSize,
 }
 
 // ── TX 헬퍼 (README 버그#2: forceTRxOff 필수) ────────────────
+// 신뢰성 향상: TX_REPEAT_COUNT 만큼 동일 메시지 반복 전송
 static bool uwb_tx(uint8_t* buf, size_t len) {
-    DW1000Ng::forceTRxOff();                        // 버그#2: RX→TX 전환
-    DW1000Ng::setTransmitData(buf, len);
-    DW1000Ng::startTransmit(TransmitMode::IMMEDIATE);
+    uint8_t successCount = 0;
 
-    uint32_t t0 = millis();
-    while (!DW1000Ng::isTransmitDone()) {
-        if (millis() - t0 > 100) {
-            Serial.println("[UWB] TX timeout");
-            DW1000Ng::forceTRxOff();
-            DW1000Ng::startReceive();
-            return false;
+    for (uint8_t i = 0; i < TX_REPEAT_COUNT; i++) {
+        DW1000Ng::forceTRxOff();                        // 버그#2: RX→TX 전환
+        DW1000Ng::setTransmitData(buf, len);
+        DW1000Ng::startTransmit(TransmitMode::IMMEDIATE);
+
+        uint32_t t0 = millis();
+        while (!DW1000Ng::isTransmitDone()) {
+            if (millis() - t0 > 100) {
+                Serial.printf("[UWB] TX timeout (attempt %d/%d)\n", i+1, TX_REPEAT_COUNT);
+                DW1000Ng::forceTRxOff();
+                break;  // 다음 시도로 진행
+            }
+        }
+
+        if (DW1000Ng::isTransmitDone()) {
+            DW1000Ng::clearTransmitStatus();
+            successCount++;
+            // 마지막 전송이 아니면 짧은 대기 (충돌 방지)
+            if (i < TX_REPEAT_COUNT - 1) {
+                delayMicroseconds(500);  // 0.5ms 간격
+            }
         }
     }
-    DW1000Ng::clearTransmitStatus();
-    DW1000Ng::startReceive();                       // TX 후 즉시 RX 복귀
-    return true;
+
+    DW1000Ng::startReceive();  // 반복 전송 완료 후 RX 복귀
+    return (successCount > 0); // 1회 이상 성공 시 true
 }
 
 // ── 초기화 ───────────────────────────────────
