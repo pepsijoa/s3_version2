@@ -12,8 +12,8 @@
 | node_signal 수 | ×3 | **×1** |
 | UWB 목적 | TWR 거리 측정 + 삼변측량 | **신호등 → 차량 모터 제어 명령 전달만** |
 | 거리 측정 | 삼변측량으로 위치 추정 | **하지 않음** |
-| ESP32-CAM → RPi 통신 | WiFi HTTP POST | **UART 유선 직결** |
-| RPi 영상 분석 | YOLO (사람 감지) | **ArUco 마커 감지** |
+| ESP32-CAM → RPi 통신 | WiFi HTTP POST | **WiFi TCP 직접 전송** |
+| RPi 영상 분석 | YOLO (사람 감지) | **Face Detection (Haar Cascade)** |
 
 ---
 
@@ -22,9 +22,9 @@
 | # | 시나리오 | 트리거 | 동작 |
 |---|---------|--------|------|
 | 1 | **정상 신호 작동** | 기본 상태 (사람 없음) | 신호등 FSM 정상 순환 (빨간 → 초록 → 빨간) |
-| 2 | **보행자 감지 → 초록 연장** | ArUco 마커 ID=1 감지 | 신호등 보행 초록 시간 +3초 (`PED_EXTEND`) |
-| 3 | **보행자 감지 → 차량 강제 정지** | ArUco 마커 ID=1 감지 | node_car 모터 속도 0 (UWB로 명령 전달) |
-| 4 | **응급 차량 → 신호 강제 초록** | ArUco 마커 ID=2 감지 | 신호등 `EMERGENCY` 모드 진입 → 차량 GREEN 10초 |
+| 2 | **보행자 감지 → 초록 연장** | 얼굴 감지 (Face Detection) | 신호등 보행 초록 시간 +3초 (`PED_EXTEND`) |
+| 3 | **보행자 감지 → 차량 강제 정지** | 얼굴 감지 (Face Detection) | node_car 모터 속도 0 (UWB로 명령 전달) |
+| 4 | **응급 차량 → 신호 강제 초록** | node_car 버튼 on → UWB 송신 | 신호등 `EMERGENCY` 모드 진입 → 차량 GREEN 10초 |
 
 > 시나리오 2와 3은 동시에 발생 (보행자 감지 시 신호 연장 + 차량 정지 모두 처리)
 
@@ -62,15 +62,16 @@
 └─────────────────────────┘  └────────────────────────────┘
 
 [데이터 흐름]
-① ESP32-CAM(GPIO17 TX) → node_signal(GPIO16 RX, UART2)
-   node_signal(GPIO17 TX, UART2) → RPi(GPIO15 RX, /dev/ttyAMA5)
-   raw JPEG 바이트, 투명 브리지 (프레임 파싱 없음)
-② RPi ArUco 감지
-   - ID=1 (보행자): UART → node_signal : PED_EXTEND + 차량 정지 명령
-   - ID=2 (응급차): UART → node_signal : EMERGENCY
-③ node_signal → UWB → node_car : telemetry/signal_state (신호 상태 전달)
+① ESP32-CAM(esp32cam_wifi.ino) → WiFi TCP (192.168.0.12:5005) → RPi
+   raw JPEG 스트림 (SOI 0xFFD8 ~ EOI 0xFFD9)
+② RPi Face Detection (Haar Cascade)
+   - 얼굴 감지: UART → node_signal : PED_EXTEND + C0 (차량 RED 강제)
+   - 얼굴 없음: 신호 정상 운영
+③ node_signal 처리:
+   - C0 수신 → 차량 LED 빨간색 변경
+   - DWM1000 UWB → node_car : telemetry/signal_state (CAR_RED 전달)
 ④ node_car : signal_state 수신 → 모터 속도 결정
-   - CAR_RED or emergency → 모터 정지
+   - CAR_RED or emergency → 모터 정지 (속도 0)
    - CAR_YELLOW           → 감속
    - CAR_GREEN            → 출발 (RPi/HTTP 명령 대기)
 ⑤ 스마트폰 WiFi → HTTP → node_car : 수동 속도 제어 (테스트용)
@@ -151,8 +152,8 @@ phase 6: ALL_STOP_2 (1s)
 
 | 역할 | 방법 |
 |------|------|
-| ESP32-CAM JPEG 수신 | UART `/dev/ttyAMA5` (921600 baud) |
-| ArUco 마커 감지 | OpenCV `cv2.aruco` |
+| ESP32-CAM JPEG 수신 | WiFi TCP (192.168.0.12:5005) |
+| 얼굴 감지 (Face Detection) | OpenCV `cv2.CascadeClassifier` (Haar Cascade) |
 | node_signal 명령 발령 | UART `/dev/ttyAMA2` (`protocol.h` 프레임) |
 | 삼변측량 | **하지 않음** |
 
@@ -475,12 +476,14 @@ ls /dev/ttyAMA*
 
 | 파일 | 상태 | 내용 |
 |------|------|------|
-| `ESP32/node_signal/node_signal.ino` | **수정 완료** | UART2 camBridge 선언 + setup + loop 투명 브리지 추가 |
-| `ESP32/node_car/node_car.ino` | **수정** | `telemetry/signal_state` 구독 + 모터 자동 제어 (~30줄) |
-| `ESP32/esp32cam_sender/esp32cam_sender.ino` | **전면 교체** | WiFi/HTTP 제거 → UART Serial2 전송 |
-| `raspberryPI/aruco_cam_receiver.py` | **신규 생성** | UART 수신 + ArUco 감지 + node_signal 명령 발령 |
-| `raspberryPI/rpi_image_server.py` | **사용 중단** | UART 방식으로 대체 |
-| `raspberryPI/yolo_test.py` | **사용 중단** | ArUco로 교체 |
+| `ESP32/node_signal/node_signal.ino` | **변경 없음** | 기존 명령 처리 구조 유지 (C0, PED_EXTEND 지원) |
+| `ESP32/node_car/node_car.ino` | **변경 없음** | 기존 `telemetry/signal_state` 처리 구조 활용 |
+| `ESP32/esp32cam_wifi/esp32cam_wifi.ino` | **변경 없음** | 기존 WiFi TCP 송신 코드 그대로 사용 |
+| `raspberryPI/raspi.py` | **신규 생성** | WiFi TCP 수신 + Face Detection + node_signal 명령 발령 (UART) |
+| `raspberryPI/cam_aruco.py` | **참고 자료** | TCP 수신 구조 참조 (--tcp 옵션) |
+| `raspberryPI/test.py` | **참고 자료** | Face Detection 알고리즘 참조 |
+| `raspberryPI/rpi_image_server.py` | **사용 중단** | WiFi TCP 방식으로 대체 |
+| `raspberryPI/yolo_test.py` | **사용 중단** | Face Detection으로 교체 |
 
 ---
 
@@ -571,8 +574,8 @@ Step 5  엔드-투-엔드 통합 테스트
 
 | 항목 | 기존 | **확정 변경** |
 |------|------|--------------|
-| ESP32-CAM → RPi 통신 | WiFi HTTP POST | **UART 유선 직결** |
-| RPi 영상 분석 | YOLO (사람 감지) | **ArUco 마커 감지** |
+| ESP32-CAM → RPi 통신 | WiFi HTTP POST | **WiFi TCP 직접 전송** |
+| RPi 영상 분석 | YOLO (사람 감지) | **Face Detection (Haar Cascade)** |
 | RPi의 역할 | 이미지 저장만 | ESP32-CAM(UART) + 신호등(UART×3) + UWB 삼변측량 통합 처리 |
 
 ---
