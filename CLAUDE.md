@@ -272,6 +272,61 @@ RSSI_HI = (rssi_raw >> 8)    & 0xFF;
 RSSI_LO = (rssi_raw)         & 0xFF;
 ```
 
+#### CMD_CTRL_FWD 상세 (신호등 제어)
+
+**페이로드 구조:**
+```
+[CMD_CTRL_FWD(0x54)] [topic_len] [topic...] [data_len_HI] [data_len_LO] [data...]
+```
+
+**topic = "command/light" 명령 코드 (2바이트 ASCII):**
+
+| 코드 | 동작 | ESP32 처리 |
+|------|------|-----------|
+| `P1` | 보행자 초록 연장 (+3초) | `handleCommand("PED_EXTEND")` |
+| `P0` | 보행자 빨간불 강제 | `extraWalk = 0` |
+| `C0` | 차량 빨간불 강제 | `phase = 2 (CAR_RED)` |
+| `C1` | 차량 초록불 강제 | `phase = 0 (CAR_GREEN)` |
+| `C9` | 비상 모드 진입 | `handleCommand("EMERGENCY")` |
+
+**RPi Python 명령 매핑 (raspi.py):**
+```python
+CMD_MAP = {
+    "PED_EXTEND": "P1",   # 보행자 초록 연장
+    "PED_RED":    "P0",   # 보행자 빨간불 강제
+    "CAR_RED":    "C0",   # 차량 빨간불 강제
+    "CAR_GREEN":  "C1",   # 차량 초록불 강제
+    "EMERGENCY":  "C9",   # 비상 모드
+}
+
+# 사용 예:
+send_signal_cmd(sig_serial, "PED_EXTEND")  # → "P1" (2바이트) 전송
+send_signal_cmd(sig_serial, "CAR_RED")     # → "C0" (2바이트) 전송
+```
+
+**ESP32 수신 처리 (node_signal.ino):**
+```cpp
+void onCtrlFwd(const char* topic, const uint8_t* payload, uint8_t len) {
+    if (strcmp(topic, "command/light") == 0 && len >= 2) {
+        char code[2] = { payload[0], payload[1] };  // 2바이트 코드
+        
+        if (code[0] == 'P') {      // 보행자 신호
+            if (code[1] == '1') handleCommand("PED_EXTEND");
+            else if (code[1] == '0') extraWalk = 0;
+        }
+        else if (code[0] == 'C') { // 차량 신호
+            if (code[1] == '0') phase = 2;      // CAR_RED
+            else if (code[1] == '1') phase = 0; // CAR_GREEN
+            else if (code[1] == '9') handleCommand("EMERGENCY");
+        }
+    }
+}
+```
+
+**중요: 2바이트 코드만 전송!**
+- ❌ 잘못: `"PED_EXTEND"` (10바이트) → ESP32가 `"PE"` (2바이트)만 파싱
+- ✅ 올바름: `"P1"` (2바이트) → ESP32가 정확히 파싱
+
 ### 구현 반영 메모 (2026-03)
 
 현재 코드 구현에서 거리측정 트리거는 다음을 사용한다.

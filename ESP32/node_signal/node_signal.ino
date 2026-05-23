@@ -7,8 +7,6 @@
 //    #define NODE_ID  1   (노드 번호 1/2/3)
 //
 //  ── 시리얼 명령 ─────────────────────────────
-//    RANGE_TRIGGER  → UWB tracking 시작
-//    RANGE_STOP     → UWB tracking 종료
 //    PED_EXTEND     → 보행 연장 (+3초)
 //    EMERGENCY      → 비상 모드
 //    STATUS         → 현재 상태 출력
@@ -29,14 +27,6 @@
 #include "uwb_signal.h"
 
 UartComm uartComm;
-
-// ── 카메라 브리지 (UART2) ──────────────────
-// ESP32-CAM GPIO17(TX) → node_signal GPIO16(RX)
-// node_signal GPIO17(TX) → RPi GPIO15(RX, ttyAMA5)
-#define CAM_RX_PIN   16
-#define CAM_TX_PIN   17
-#define CAM_BAUD     921600
-HardwareSerial camBridge(2);  // UART2
 
 // ── LED 핀 ───────────────────────────────────
 #define CAR_RED_LED    13
@@ -68,9 +58,6 @@ int           savedPhase = 0;
 unsigned long stateStart = 0;
 unsigned long emergStart = 0;
 unsigned long extraWalk  = 0;
-
-bool          tracking   = false;
-unsigned long lastSendMs = 0;
 
 // ── 헬퍼 ─────────────────────────────────────
 uint8_t getCarLight() {
@@ -136,33 +123,18 @@ void nextPhase() {
     stateStart = millis();
     applyPhase();
     printPhase();
-    if (tracking) { sendSignalState(); lastSendMs = millis(); }
+    sendSignalState();  // 무조건 broadcast
 }
 
 // ── 시리얼 명령 ──────────────────────────────
 void handleCommand(String cmd) {
     cmd.trim();
 
-    if (cmd == "RANGE_TRIGGER") {
-        if (!tracking) {
-            tracking = true;
-            Serial.println("[TRACK] START");
-            sendSignalState();
-            lastSendMs = millis();
-        } else Serial.println("[TRACK] already tracking");
-    }
-    else if (cmd == "RANGE_STOP") {
-        if (tracking) {
-            tracking = false;
-            uwb_signal_send_end();
-            Serial.println("[TRACK] STOP");
-        } else Serial.println("[TRACK] not tracking");
-    }
-    else if (cmd == "PED_EXTEND") {
+    if (cmd == "PED_EXTEND") {
         if (phase == 4 && extraWalk < 9000) {
             extraWalk += 3000;
             Serial.printf("[PED] +3s extra=%lus\n", extraWalk/1000);
-            if (tracking) { sendSignalState(); lastSendMs = millis(); }
+            sendSignalState();  // 무조건 broadcast
         } else Serial.println("[PED] ignored");
     }
     else if (cmd == "EMERGENCY") {
@@ -172,15 +144,15 @@ void handleCommand(String cmd) {
             emergStart = millis();
             phase = 3; applyPhase(); printPhase();
             Serial.println("[MODE] EMERGENCY_CLEARANCE");
-            if (tracking) { sendSignalState(); lastSendMs = millis(); }
+            sendSignalState();  // 무조건 broadcast
         }
     }
     else if (cmd == "STATUS") {
         const char* ms[] = {"NORMAL","EMERG_CLEAR","EMERG_GREEN","EMERG_RETURN"};
-        Serial.printf("phase=%d mode=%s extraWalk=%lus tracking=%s rem=%ds\n",
-            phase, ms[mode], extraWalk/1000, tracking?"YES":"NO", getRemainSec());
+        Serial.printf("phase=%d mode=%s extraWalk=%lus rem=%ds\n",
+            phase, ms[mode], extraWalk/1000, getRemainSec());
     }
-    else Serial.println("[CMD] RANGE_TRIGGER/RANGE_STOP/PED_EXTEND/EMERGENCY/STATUS");
+    else Serial.println("[CMD] PED_EXTEND/EMERGENCY/STATUS");
 }
 
 // ── RPi CMD_CTRL_FWD 콜백 ────────────────────
@@ -203,7 +175,7 @@ void onCtrlFwd(const char* topic, const uint8_t* payload, uint8_t len) {
                     if (mode == NORMAL_MODE) {
                         phase = 0; stateStart = millis();
                         applyPhase(); printPhase();
-                        if (tracking) { sendSignalState(); lastSendMs = millis(); }
+                        sendSignalState();  // 무조건 broadcast
                     }
                     break;
                 case '0':
@@ -211,7 +183,7 @@ void onCtrlFwd(const char* topic, const uint8_t* payload, uint8_t len) {
                     if (mode == NORMAL_MODE) {
                         phase = 2; stateStart = millis();
                         applyPhase(); printPhase();
-                        if (tracking) { sendSignalState(); lastSendMs = millis(); }
+                        sendSignalState();  // 무조건 broadcast
                     }
                     break;
                 default:
@@ -220,12 +192,22 @@ void onCtrlFwd(const char* topic, const uint8_t* payload, uint8_t len) {
         }
         else if (code[0] == 'P') {
             switch (code[1]) {
-                case '1': handleCommand("PED_EXTEND"); break;
+                case '1':
+                    // 보행자 GREEN 강제 + extraWalk 설정
+                    if (mode == NORMAL_MODE) {
+                        phase = 4;  // PED_GREEN (차량은 자동으로 RED)
+                        extraWalk = 3000;  // +3초 연장
+                        stateStart = millis();
+                        applyPhase(); printPhase();
+                        Serial.println("[LIGHT] PED_GREEN 강제 (+3s)");
+                        sendSignalState();  // 무조건 broadcast
+                    }
+                    break;
                 case '0':
                     // 보행자 RED 강제: extraWalk 초기화
                     extraWalk = 0;
                     Serial.println("[LIGHT] PED_RED 강제");
-                    if (tracking) { sendSignalState(); lastSendMs = millis(); }
+                    sendSignalState();  // 무조건 broadcast
                     break;
                 default:
                     Serial.printf("[LIGHT] 알 수 없는 보행 코드: P%c\n", code[1]);
@@ -234,13 +216,6 @@ void onCtrlFwd(const char* topic, const uint8_t* payload, uint8_t len) {
         else {
             Serial.printf("[LIGHT] 알 수 없는 prefix: %c\n", code[0]);
         }
-    }
-    // 하위 호환: range trigger/stop도 RPi에서 제어 가능
-    else if (strcmp(topic, "command/range_trigger") == 0) {
-        handleCommand("RANGE_TRIGGER");
-    }
-    else if (strcmp(topic, "command/range_stop") == 0) {
-        handleCommand("RANGE_STOP");
     }
 }
 
@@ -274,29 +249,20 @@ void setup() {
     uartComm.setCtrlFwdCallback(onCtrlFwd);
     uartComm.begin();
 
-    // 카메라 브리지 UART2 초기화
-    // RX 버퍼 2KB 로 늘려 초당 ~180KB 속도에서 버퍼 오버플로 방지
-    camBridge.setRxBufferSize(2048);
-    camBridge.begin(CAM_BAUD, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
-    Serial.printf("[CAM BRIDGE] RX=GPIO%d TX=GPIO%d %d baud\n",
-                  CAM_RX_PIN, CAM_TX_PIN, CAM_BAUD);
-
     uwb_signal_init(NODE_ID);
+
+    // UWB broadcast 자동 시작 (무조건 전송)
+    sendSignalState();
+    Serial.println("[UWB] Broadcast mode enabled (always transmit)");
 
     Serial.println("=== Ready ===");
 }
 
 // ── loop ─────────────────────────────────────
 void loop() {
-    // 0. 카메라 브리지: ESP32-CAM(GPIO16 RX) → RPi(GPIO17 TX)
-    //    프로토콜 래핑 없이 raw JPEG 바이트를 직접 전달
     {
         uint8_t cbuf[256];
         int n = 0;
-        while (camBridge.available() && n < (int)sizeof(cbuf)) {
-            cbuf[n++] = camBridge.read();
-        }
-        if (n > 0) camBridge.write(cbuf, n);
     }
     // 1. UART (RPi 통신)
     uartComm.process();
@@ -309,19 +275,13 @@ void loop() {
     // 3. UWB 수신
     handleUwbRx();
 
-    // 4. tracking 중 1초마다 signal_state 송신
-    if (tracking && millis() - lastSendMs >= SIGNAL_INTERVAL_MS) {
-        sendSignalState();
-        lastSendMs = millis();
-    }
-
     // ── Emergency FSM ───────────────────────
     if (mode == EMERGENCY_CLEARANCE) {
         if (millis() - emergStart > T_EMERG_CLEAR) {
             mode = EMERGENCY_GREEN; emergStart = millis();
             phase = 0; applyPhase(); printPhase();
             Serial.println("[MODE] EMERGENCY_GREEN");
-            if (tracking) { sendSignalState(); lastSendMs = millis(); }
+            sendSignalState();  // 무조건 broadcast
         }
         return;
     }
@@ -330,7 +290,7 @@ void loop() {
             mode = EMERGENCY_RETURN_CLEARANCE; emergStart = millis();
             phase = 6; applyPhase(); printPhase();
             Serial.println("[MODE] RETURN_CLEARANCE");
-            if (tracking) { sendSignalState(); lastSendMs = millis(); }
+            sendSignalState();  // 무조건 broadcast
         }
         return;
     }
@@ -340,7 +300,7 @@ void loop() {
             phase = savedPhase; stateStart = millis();
             applyPhase(); printPhase();
             Serial.println("[MODE] RETURN_PREVIOUS_PHASE");
-            if (tracking) { sendSignalState(); lastSendMs = millis(); }
+            sendSignalState();  // 무조건 broadcast
         }
         return;
     }

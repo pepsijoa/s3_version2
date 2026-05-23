@@ -9,8 +9,13 @@ void UartComm::begin() {
 }
 
 void UartComm::process() {
+    int avail = _serial.available();
+    if (avail > 0) {
+        Serial.printf("[UART] RX buffer: %d bytes\n", avail);  // ← 디버그 추가
+    }
     while (_serial.available()) {
         uint8_t b = (uint8_t)_serial.read();
+        Serial.printf("[UART] RX byte: 0x%02X\n", b);  // ← 디버그 추가
         uint8_t payload[PROTO_MAX_PAYLOAD];
         uint8_t plen = 0;
         if (proto_parser_feed(&_parser, b, payload, &plen)) {

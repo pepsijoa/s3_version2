@@ -31,6 +31,7 @@ import time
 import datetime
 import os
 import socket
+from collections import deque
 
 import serial
 import cv2
@@ -38,7 +39,7 @@ import numpy as np
 
 # ── 기본 설정 ─────────────────────────────────────────────────
 DEFAULT_TCP_PORT = 5005              # ESP32-CAM TCP 수신 포트
-SIG_PORT         = "/dev/ttyAMA2"    # node_signal UART
+SIG_PORT         = "/dev/ttyAMA3"    # node_signal UART (GPIO4/5 = UART3)
 SIG_BAUD         = 115200
 
 # ── 프로토콜 정의 (protocol.h 호환) ───────────────────────────
@@ -49,19 +50,61 @@ PROTO_DLE_XOR  = 0x20  # DLE stuffing XOR mask
 
 CMD_CTRL_FWD   = 0x54  # RPi → ESP32 (제어 명령 전달)
 
-# Face Detection 설정
-FACE_CASCADE_PATH = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
-FACE_DETECTION_CONFIG = {
-    'scaleFactor': 1.1,    # test.py와 동일
-    'minNeighbors': 5,     # test.py와 동일
-    'minSize': (30, 30),   # test.py와 동일
+# ── 명령 코드 매핑 (사용자 친화적 → 2바이트 코드) ──────────
+CMD_MAP = {
+    "PED_EXTEND": "P1",   # 보행자 초록 연장 (+3초)
+    "PED_RED":    "P0",   # 보행자 빨간불 강제
+    "CAR_RED":    "C0",   # 차량 빨간불 강제
+    "CAR_GREEN":  "C1",   # 차량 초록불 강제
+    "EMERGENCY":  "C9",   # 비상 모드
 }
+
+# Face Detection 설정
+# 1. 로컬 파일 우선 (프로젝트 디렉토리)
+# 2. cv2.data 속성 (pip 설치)
+# 3. 시스템 경로 (/usr/share)
+script_dir = os.path.dirname(os.path.abspath(__file__))
+local_cascade = os.path.join(script_dir, 'haarcascade_frontalface_default.xml')
+
+if os.path.exists(local_cascade):
+    FACE_CASCADE_PATH = local_cascade
+else:
+    try:
+        FACE_CASCADE_PATH = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+    except AttributeError:
+        # Fallback: 시스템 경로에서 탐색
+        possible_paths = [
+            '/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
+            '/usr/local/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
+            '/usr/share/opencv/haarcascades/haarcascade_frontalface_default.xml',
+            '/usr/local/share/opencv/haarcascades/haarcascade_frontalface_default.xml',
+        ]
+        FACE_CASCADE_PATH = None
+        for p in possible_paths:
+            if os.path.exists(p):
+                FACE_CASCADE_PATH = p
+                break
+        if FACE_CASCADE_PATH is None:
+            print("[ERROR] Haar Cascade 파일을 찾을 수 없습니다.")
+            print("  다운로드:")
+            print("  wget -O haarcascade_frontalface_default.xml \\")
+            print("    https://raw.githubusercontent.com/opencv/opencv/master/data/haarcascades/haarcascade_frontalface_default.xml")
+            sys.exit(1)
+
+FACE_DETECTION_CONFIG = {
+    'scaleFactor': 1.15,    # 이미지 피라미드 스케일 (1.1 = 정밀, 1.15 = 균형, 1.2~1.3 = 고속)
+    'minNeighbors': 5,      # 최소 이웃 개수 (↑ = False Positive 감소, ↓ = 감지율 증가)
+    'minSize': (30, 30),    # 최소 얼굴 크기 (픽셀) — 작은 얼굴도 감지
+}
+
+# 연속 감지 필터 (시간적 필터링)
+CONSECUTIVE_FRAMES = 3  # 연속 N개 프레임에서 얼굴 감지 시 명령 발령 (3 = 빠른 반응)
 
 # 얼굴 감지 동작
 FACE_ACTION = "보행자 감지 → PED_EXTEND + CAR_RED (차량 정지)"
 
 # 같은 조건 연속 감지 억제 간격 (초)
-COOLDOWN_SEC = 3.0
+COOLDOWN_SEC = 2.0  # 재감지 간격 단축 (2초)
 
 # 수신 확인용 JPEG 저장 (0 이면 비활성)
 SAVE_INTERVAL_SEC = 5.0
@@ -254,11 +297,19 @@ def send_signal_cmd(sig_serial: serial.Serial, cmd: str):
     """
     node_signal 명령 전송 (바이너리 프로토콜)
 
-    cmd: "PED_EXTEND", "C0", "C1", "C9", "P0", "P1" 등
+    cmd: "PED_EXTEND", "CAR_RED", "CAR_GREEN", "EMERGENCY" 등
+         또는 직접 2바이트 코드 ("P1", "C0", "C1", "C9", "P0")
          → command/light 토픽으로 전송
     """
-    # 명령 문자열을 바이트로 변환
-    cmd_bytes = cmd.encode('ascii')
+    # 명령 매핑 (사용자 친화적 이름 → 2바이트 코드)
+    actual_cmd = CMD_MAP.get(cmd, cmd)  # 매핑에 없으면 그대로 사용
+
+    # 2바이트 코드만 전송
+    if len(actual_cmd) != 2:
+        print(f"[ERROR] 잘못된 명령 코드: {cmd} → {actual_cmd} (2바이트 필요)")
+        return
+
+    cmd_bytes = actual_cmd.encode('ascii')
 
     # CMD_CTRL_FWD 페이로드 생성
     payload = build_ctrl_fwd_payload("command/light", cmd_bytes)
@@ -270,14 +321,21 @@ def send_signal_cmd(sig_serial: serial.Serial, cmd: str):
     sig_serial.write(frame)
     sig_serial.flush()
 
-    print(f"[UART→signal] {cmd}  ({len(frame)} bytes)")
+    print(f"[UART→signal] {cmd} → {actual_cmd}  ({len(frame)} bytes)")
     sys.stdout.flush()
 
 
 def process_frame(face_detector, jpeg_bytes: bytes, frame_no: int,
                   last_action: list, last_save: list,
-                  sig_serial: serial.Serial) -> None:
-    """JPEG 바이트 → Face Detection → 명령 발령 + 주기적 파일 저장"""
+                  sig_serial: serial.Serial,
+                  detection_history: deque) -> None:
+    """
+    JPEG 바이트 → Face Detection → 명령 발령 + 주기적 파일 저장
+
+    연속 감지 필터:
+      - 최근 CONSECUTIVE_FRAMES개 프레임에서 모두 얼굴 감지 시 명령 발령
+      - 오검출(False Positive) 방지
+    """
     arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)  # 그레이스케일 변환
     if img is None:
@@ -293,7 +351,7 @@ def process_frame(face_detector, jpeg_bytes: bytes, frame_no: int,
         path = os.path.join(SAVE_DIR, f"frame_{frame_no:05d}_{ts}.jpg")
         with open(path, "wb") as f:
             f.write(jpeg_bytes)
-        print(f"[{now_str()}] 📷 저장: {path}  ({len(jpeg_bytes)} bytes)")
+        # print(f"[{now_str()}] 📷 저장: {path}  ({len(jpeg_bytes)} bytes)")
         sys.stdout.flush()
 
     # ── Face Detection 수행 ──────────────────────────
@@ -304,26 +362,42 @@ def process_frame(face_detector, jpeg_bytes: bytes, frame_no: int,
         minSize=FACE_DETECTION_CONFIG['minSize']
     )
 
-    if len(faces) == 0:
-        # 10프레임마다 alive 출력
-        if frame_no % 10 == 0:
-            print(f"[{now_str()}] frame={frame_no}  얼굴 없음  ({img.shape[1]}×{img.shape[0]})")
-            sys.stdout.flush()
+    # ── 감지 결과를 히스토리에 추가 ──────────────────────
+    detected = len(faces) > 0
+    detection_history.append(detected)
+
+    # 디버그: 현재 감지 상태 출력 (선택적)
+    if frame_no % 30 == 0:  # 30프레임마다 출력
+        history_str = ''.join(['O' if d else 'X' for d in detection_history])
+        print(f"[{now_str()}] 감지 히스토리 (최근 {len(detection_history)}): {history_str}")
+        sys.stdout.flush()
+
+    # ── 연속 감지 확인 ────────────────────────────────
+    if len(detection_history) < CONSECUTIVE_FRAMES:
+        # 아직 충분한 프레임이 쌓이지 않음
         return
 
-    # ── 얼굴 감지 시 명령 발령 (Cooldown 적용) ──────
+    if not all(detection_history):
+        # 연속 감지 조건 미충족 (중간에 미감지 프레임 있음)
+        return
+
+    # ── 명령 발령 (Cooldown 적용) ──────────────────────
     now = time.time()
     if now - last_action[0] < COOLDOWN_SEC:
         return  # 쿨다운 중 — 중복 명령 억제
     last_action[0] = now
 
-    print(f"[{now_str()}] ★ FACE  감지: {len(faces)}개  frame={frame_no}  {img.shape[1]}×{img.shape[0]}")
+    print(f"[{now_str()}] 🚨 FACE 연속 감지! (연속 {CONSECUTIVE_FRAMES}프레임)")
     print(f"              → {FACE_ACTION}")
     sys.stdout.flush()
 
+    # 명령 발령 후 히스토리 초기화 (중복 방지)
+    detection_history.clear()
+
     # ── node_signal 명령 발령 ────────────────────
-    send_signal_cmd(sig_serial, "PED_EXTEND")  # 보행 초록 +3초
-    send_signal_cmd(sig_serial, "C0")          # 차량 신호 RED 강제
+    # P1: 보행자 초록 강제 + extraWalk +3초
+    #     → phase=4 (PED_GREEN, 차량 자동 RED) + UWB 전송
+    send_signal_cmd(sig_serial, "PED_EXTEND")  # P1 → 보행자 초록 + 차량 정지
 
 
 def parse_frames(buf: bytearray):
@@ -407,6 +481,7 @@ def main():
     last_save  = [0.0]        # 마지막 저장 시각
     total_rx   = 0            # 총 수신 바이트
     last_diag  = time.time()  # 마지막 진단 출력 시각
+    detection_history = deque(maxlen=CONSECUTIVE_FRAMES)  # 연속 감지 히스토리
 
     while _running:
         chunk = read_chunk()
@@ -415,10 +490,10 @@ def main():
         now_d = time.time()
         if now_d - last_diag >= 3.0:
             last_diag = now_d
-            if total_rx == 0:
-                print(f"[{now_str()}] ⏳ 대기 중... 수신 바이트 없음  (ESP32-CAM WiFi 확인)")
-            else:
-                print(f"[{now_str()}] 📡 수신 중... 누적 {total_rx} bytes  frame={frame_no}")
+            # if total_rx == 0:
+            #     print(f"[{now_str()}] ⏳ 대기 중... 수신 바이트 없음  (ESP32-CAM WiFi 확인)")
+            # else:
+            #     print(f"[{now_str()}] 📡 수신 중... 누적 {total_rx} bytes  frame={frame_no}")
             sys.stdout.flush()
 
         if not chunk:
@@ -429,7 +504,7 @@ def main():
 
         for jpeg in parse_frames(buf):
             frame_no += 1
-            process_frame(face_detector, jpeg, frame_no, last_action, last_save, sig_serial)
+            process_frame(face_detector, jpeg, frame_no, last_action, last_save, sig_serial, detection_history)
 
     close_src()
     sig_serial.close()
