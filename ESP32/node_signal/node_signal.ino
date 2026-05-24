@@ -119,11 +119,27 @@ void printPhase() {
 
 // ── phase 전환 ───────────────────────────────
 void nextPhase() {
+    int prevPhase = phase;
     phase = (phase + 1) % 7;
     stateStart = millis();
     applyPhase();
     printPhase();
     sendSignalState();  // 무조건 broadcast
+
+    // PED_GREEN(4) 진입: 차량 MQTT 모드 전환 + 속도 0
+    if (phase == 4) {
+        const uint8_t ctrl_on[] = { '1' };
+        const uint8_t speed_0[] = { '0', '.', '0' };
+        uwb_signal_publish("command/controlled", ctrl_on, 1);
+        uwb_signal_publish("command/motor",      speed_0, 3);
+        Serial.println("[UWB] CAR STOP: MQTT mode + speed=0.0");
+    }
+    // PED_GREEN(4) 종료: 차량 HTTP 모드 복귀
+    if (prevPhase == 4) {
+        const uint8_t ctrl_off[] = { '0' };
+        uwb_signal_publish("command/controlled", ctrl_off, 1);
+        Serial.println("[UWB] CAR RESUME: HTTP mode restored");
+    }
 }
 
 // ── 시리얼 명령 ──────────────────────────────
@@ -201,6 +217,12 @@ void onCtrlFwd(const char* topic, const uint8_t* payload, uint8_t len) {
                         applyPhase(); printPhase();
                         Serial.println("[LIGHT] PED_GREEN 강제 (+3s)");
                         sendSignalState();  // 무조건 broadcast
+                        // 차량 MQTT 모드 전환 + 속도 0
+                        const uint8_t ctrl_on[] = { '1' };
+                        const uint8_t speed_0[] = { '0', '.', '0' };
+                        uwb_signal_publish("command/controlled", ctrl_on, 1);
+                        uwb_signal_publish("command/motor",      speed_0, 3);
+                        Serial.println("[UWB] CAR STOP: P1 triggered");
                     }
                     break;
                 case '0':
@@ -228,6 +250,29 @@ void handleUwbRx() {
     Serial.printf("[UWB RX] topic=%s len=%d\n", topic, payloadLen);
     if (strcmp(topic, "command/led") == 0 && payloadLen >= 1) {
         if (payload[0] == 1) handleCommand("EMERGENCY");
+    }
+    else if (strcmp(topic, "command/emergency") == 0 && payloadLen >= 1) {
+        if (payload[0] == 1) {
+            Serial.println("[UWB] Emergency ON 수신");
+            handleCommand("EMERGENCY");
+        } else if (payload[0] == 0) {
+            if (mode != NORMAL_MODE) {
+                mode = NORMAL_MODE;
+                phase = savedPhase;
+                stateStart = millis();
+                extraWalk = 0;
+                applyPhase();
+                printPhase();
+                Serial.println("[MODE] EMERGENCY CANCELLED (UWB)");
+                sendSignalState();
+                // Emergency 취소: 차량 HTTP 모드 복교
+                const uint8_t ctrl_off[] = { '0' };
+                uwb_signal_publish("command/controlled", ctrl_off, 1);
+                Serial.println("[UWB] CAR RESUME: Emergency 취소, HTTP mode restored");
+            } else {
+                Serial.println("[UWB] Emergency OFF: 이미 NORMAL mode");
+            }
+        }
     }
 }
 
@@ -301,6 +346,10 @@ void loop() {
             applyPhase(); printPhase();
             Serial.println("[MODE] RETURN_PREVIOUS_PHASE");
             sendSignalState();  // 무조건 broadcast
+            // Emergency 종료: 차량 HTTP 모드 복교
+            const uint8_t ctrl_off[] = { '0' };
+            uwb_signal_publish("command/controlled", ctrl_off, 1);
+            Serial.println("[UWB] CAR RESUME: Emergency 자동완료, HTTP mode restored");
         }
         return;
     }

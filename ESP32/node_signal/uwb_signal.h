@@ -60,3 +60,7 @@ bool uwb_signal_send_end();
 // 차량이 EMERGENCY 요청 같은 걸 보냈을 때 처리용
 bool uwb_signal_poll_rx(char* topicOut,    uint8_t topicMaxLen,
                         uint8_t* payloadOut, uint8_t* payloadLenOut);
+
+// ── 제어 명령 발행 (차량으로 UWB 전송) ──────────
+// topic: "command/controlled", "command/motor" 등
+bool uwb_signal_publish(const char* topic, const uint8_t* payload, int payloadLen);

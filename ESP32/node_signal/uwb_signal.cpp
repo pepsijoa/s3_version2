@@ -85,34 +85,24 @@ static size_t build_publish(uint8_t* buf, size_t bufSize,
 // ── TX 헬퍼 (README 버그#2: forceTRxOff 필수) ────────────────
 // 신뢰성 향상: TX_REPEAT_COUNT 만큼 동일 메시지 반복 전송
 static bool uwb_tx(uint8_t* buf, size_t len) {
-    uint8_t successCount = 0;
-
+    // initializeNoInterrupt 모드에서 isTransmitDone()은 ISR 없이 항상 false 반환.
+    // 물리적 전송은 정상 수행(차량 수신 확인)되므로 5ms 폴링 후 무조건 clearTransmitStatus.
     for (uint8_t i = 0; i < TX_REPEAT_COUNT; i++) {
-        DW1000Ng::forceTRxOff();                        // 버그#2: RX→TX 전환
+        DW1000Ng::forceTRxOff();
         DW1000Ng::setTransmitData(buf, len);
         DW1000Ng::startTransmit(TransmitMode::IMMEDIATE);
 
         uint32_t t0 = millis();
-        while (!DW1000Ng::isTransmitDone()) {
-            if (millis() - t0 > 100) {
-                Serial.printf("[UWB] TX timeout (attempt %d/%d)\n", i+1, TX_REPEAT_COUNT);
-                DW1000Ng::forceTRxOff();
-                break;  // 다음 시도로 진행
-            }
-        }
+        while (!DW1000Ng::isTransmitDone() && millis() - t0 < 5) { /* spin */ }
+        DW1000Ng::clearTransmitStatus();
 
-        if (DW1000Ng::isTransmitDone()) {
-            DW1000Ng::clearTransmitStatus();
-            successCount++;
-            // 마지막 전송이 아니면 짧은 대기 (충돌 방지)
-            if (i < TX_REPEAT_COUNT - 1) {
-                delayMicroseconds(500);  // 0.5ms 간격
-            }
+        if (i < TX_REPEAT_COUNT - 1) {
+            delayMicroseconds(500);  // 0.5ms 간격 (충돌 방지)
         }
     }
 
     DW1000Ng::startReceive();  // 반복 전송 완료 후 RX 복귀
-    return (successCount > 0); // 1회 이상 성공 시 true
+    return true;               // 물리적 TX는 정상 수행됨
 }
 
 // ── 초기화 ───────────────────────────────────
@@ -136,8 +126,8 @@ bool uwb_signal_send_state(uint8_t stateByte, uint8_t remainSec) {
     if (frameLen == 0) { Serial.println("[UWB] build failed"); return false; }
 
     bool ok = uwb_tx(s_txBuf, frameLen);
-    Serial.printf("[UWB] signal_state 0x%02X rem=%ds %s\n",
-                  stateByte, remainSec, ok ? "OK" : "FAIL");
+    // Serial.printf("[UWB] signal_state 0x%02X rem=%ds %s\n",
+    //               stateByte, remainSec, ok ? "OK" : "FAIL");
     return ok;
 }
 
@@ -151,6 +141,14 @@ bool uwb_signal_send_end() {
     bool ok = uwb_tx(s_txBuf, frameLen);
     Serial.printf("[UWB] signal_end %s\n", ok ? "OK" : "FAIL");
     return ok;
+}
+
+// ── 제어 명령 발행 (command/controlled, command/motor 등) ────
+bool uwb_signal_publish(const char* topic, const uint8_t* payload, int payloadLen) {
+    size_t frameLen = build_publish(s_txBuf, sizeof(s_txBuf),
+                                    topic, payload, (size_t)payloadLen);
+    if (frameLen == 0) { Serial.println("[UWB] publish: build failed"); return false; }
+    return uwb_tx(s_txBuf, frameLen);
 }
 
 // ── 수신 폴링 ────────────────────────────────

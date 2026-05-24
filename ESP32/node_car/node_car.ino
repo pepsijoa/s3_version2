@@ -1,12 +1,9 @@
 // node_car.ino — 차량 노드 (DWM1000 UWB + TB6612FNG 모터 + WiFi AP)
 //
-// motor.ino 기반, 아래 버그 수정 적용:
-//   [fix-1] sendPollAckFrame / sendRangeReportFrame / sendRangeFailedFrame / sendAck
-//            : delay() 제거 → millis() 기반 100ms 타임아웃
-//   [fix-2] 모든 TX 함수: setTransmitData 호출 전 forceTRxOff() 추가
-//            (RX 상태에서 TX 전환 시 isTransmitDone()이 영구 false 되는 문제 해결)
-//   [fix-3] sendPollAckFrame / sendRangeReportFrame / sendRangeFailedFrame
-//            : TX 완료 후 startReceive() 추가 (CLAUDE.md §8 절대 금지 준수)
+// 역할: UWB Responder + WiFi AP + TB6612FNG 모터 제어
+//   - Proto-B (MQTT-over-UWB): command/controlled, command/motor, command/led
+//   - FSM 제어 모드: HTTP_CONTROL(기본) / MQTT_CONTROL(UWB 수신 시)
+//   - HTTP 엔드포인트: /, /up, /down, /emergency/on, /emergency/off
 //
 // ── 핀 배치 (CLAUDE.md §4.3) ────────────────────────────────
 //   DWM1000 : SCK=18, MISO=19, MOSI=23, SS=5, RST=22
@@ -20,10 +17,8 @@
 #include "driver/gpio.h"
 #include "driver/mcpwm.h"
 #include <DW1000Ng.hpp>
-#include <DW1000NgUtils.hpp>
-#include <DW1000NgRanging.hpp>
-#include <DW1000NgConstants.hpp>
 #include <SPI.h>
+#include <string.h>
 
 // ── Wi-Fi 설정 ────────────────────────────────────────────────
 #define WIFI_SSID     "ESP32"
@@ -47,16 +42,6 @@ const uint8_t PIN_IRQ  = 4;
 #define PWM_UNIT  MCPWM_UNIT_0
 #define PWM_TIMER MCPWM_TIMER_0
 
-// ── UWB 프레임 타입 ───────────────────────────────────────────
-enum UwbRangeMessageType : uint8_t {
-    UWB_POLL         = 0,
-    UWB_POLL_ACK     = 1,
-    UWB_RANGE        = 2,
-    UWB_RANGE_REPORT = 3,
-    UWB_RANGE_FAILED = 255,
-    UWB_MODE_NOTIFY  = 0xF1
-};
-
 // ── Proto-B (MQTT-over-UWB) 상수 ─────────────────────────────
 enum MessageType : uint8_t { PUBLISH = 0x01, SUBSCRIBE = 0x02, ACK = 0x03, PING = 0x04, PONG = 0x05 };
 enum QoS         : uint8_t { AT_MOST_ONCE = 0, AT_LEAST_ONCE = 1, EXACTLY_ONCE = 2 };
@@ -72,7 +57,6 @@ enum ControlMode : uint8_t { HTTP_CONTROL = 0, MQTT_CONTROL = 1 };
 
 // ── 전역 상수 ─────────────────────────────────────────────────
 const uint8_t CAR_ID = 6;
-const int UWB_RANGE_FRAME_LEN = 16;
 
 // 캘리브레이션 최적 설정 (64MHz, CODE_9)
 device_configuration_t DEFAULT_CONFIG = {
@@ -96,24 +80,11 @@ ControlMode controlMode  = HTTP_CONTROL;
 uint16_t nextMessageId = 1;
 uint8_t  recvBuffer[1024];
 uint8_t  txBuffer[256];
-int16_t  numReceived = 0;
-
-byte     rangeFrame[UWB_RANGE_FRAME_LEN] = {0};
-uint64_t timePollReceived  = 0;
-uint64_t timePollAckSent   = 0;
-bool     rangingProtocolFailed    = false;
-float    lastComputedRangeMeters  = -1.0f;
-
-bool     pendingModeNotify = false;
-uint8_t  pendingMode       = 0;
 
 String subscribedTopics[10];
 int    subscribedCount = 0;
 
 unsigned long lastMotorUpdate = 0;
-
-// (진단용) RANGE 대기 상태 추적
-static bool waitingForRange = false;
 
 // ── 중복 수신 필터 (RX_REQUIRED_COUNT) ────────────────────────
 struct MessageFilter {
@@ -130,12 +101,18 @@ uint16_t calculateCRC16(uint8_t* data, int len);
 bool     parseMessage(uint8_t* data, int len);
 void     handlePublish(uint16_t msgId, uint8_t qos, String topic, uint8_t* payload, int len);
 void     sendAck(uint16_t msgId);
-bool     handleRangingFrame(uint8_t* data, int len, uint64_t rxTimestamp);
-void     sendPollAckFrame();
-void     sendRangeReportFrame(float meters);
-void     sendRangeFailedFrame();
-void     sendModeNotifyFrame(uint8_t mode);
 void     setTargetSpeed(float speed, ControlMode requiredMode);
+bool     isDwmConnected();
+void     handleEmergencyOn();
+void     handleEmergencyOff();
+
+bool isDwmConnected() {
+    char idBuf[128] = {0};
+    DW1000Ng::getPrintableDeviceIdentifier(idBuf);
+
+    // DW1000 정상 연결 시 식별자에 "DECA" 시그니처가 포함된다.
+    return strstr(idBuf, "DECA") != nullptr;
+}
 
 // ============================================================
 // 모터 제어 (CLAUDE.md §11)
@@ -206,11 +183,16 @@ void handleRoot() {
     html += "<meta name='viewport' content='width=device-width, initial-scale=1.0'>";
     html += "<style>body{font-family:sans-serif;text-align:center;margin-top:50px;background:#222;color:white;}";
     html += ".btn{padding:20px 40px;font-size:24px;margin:10px;border:none;border-radius:10px;color:white;cursor:pointer;width:80%;max-width:300px;}";
-    html += ".btn-up{background:#4CAF50;}.btn-down{background:#f44336;}</style></head><body>";
+    html += ".btn-up{background:#4CAF50;}.btn-down{background:#f44336;}.btn-emerg{background:#FF6600;}.btn-cancel{background:#607D8B;}</style></head><body>";
     html += "<h1>ESP32 Motor Control</h1>";
     html += "<p>Current Speed: <span id='s'>" + String((int)currentSpeed) + "</span>%</p>";
     html += "<button class='btn btn-up' onclick=\"fetch('/up').then(r=>r.text()).then(d=>document.getElementById('s').innerText=d)\">Speed UP (+10)</button><br>";
     html += "<button class='btn btn-down' onclick=\"fetch('/down').then(r=>r.text()).then(d=>document.getElementById('s').innerText=d)\">Speed DOWN (-10)</button>";
+    html += "<hr style='border-color:#444;margin:24px 0'>";
+    html += "<h2 style='color:#FF6600'>Emergency Control</h2>";
+    html += "<p id='emsg' style='font-size:14px;color:#aaa;min-height:20px'></p>";
+    html += "<button class='btn btn-emerg' onclick=\"fetch('/emergency/on').then(r=>r.text()).then(d=>document.getElementById('emsg').innerText=d)\">EMERGENCY ON</button><br>";
+    html += "<button class='btn btn-cancel' onclick=\"fetch('/emergency/off').then(r=>r.text()).then(d=>document.getElementById('emsg').innerText=d)\">EMERGENCY OFF</button>";
     html += "</body></html>";
     server.send(200, "text/html", html);
 }
@@ -238,6 +220,31 @@ void handleSpeedDown() {
     if (newTarget < 0.0f) newTarget = 0.0f;
     setTargetSpeed(newTarget, HTTP_CONTROL);
     server.send(200, "text/plain", String((int)targetSpeed));
+}
+
+// ── 비상 제어 핸들러 (HTTP_CONTROL 모드 전용) ─────────────────
+void handleEmergencyOn() {
+    if (controlMode != HTTP_CONTROL) {
+        server.send(403, "text/plain", "MQTT Control Mode Active");
+        Serial.println("[HTTP] Emergency ON BLOCKED — MQTT mode active");
+        return;
+    }
+    uint8_t payload[1] = { 1 };
+    publish("command/emergency", payload, 1);
+    server.send(200, "text/plain", "Emergency ON sent");
+    Serial.println("[HTTP] Emergency ON → UWB broadcast");
+}
+
+void handleEmergencyOff() {
+    if (controlMode != HTTP_CONTROL) {
+        server.send(403, "text/plain", "MQTT Control Mode Active");
+        Serial.println("[HTTP] Emergency OFF BLOCKED — MQTT mode active");
+        return;
+    }
+    uint8_t payload[1] = { 0 };
+    publish("command/emergency", payload, 1);
+    server.send(200, "text/plain", "Emergency OFF sent");
+    Serial.println("[HTTP] Emergency OFF → UWB broadcast");
 }
 
 // ============================================================
@@ -308,83 +315,11 @@ void publish(String topic, uint8_t* payload, int payloadLen) {
     DW1000Ng::startReceive();  // publish TX 완료 후 RX 복귀
 }
 
-void publish(String topic, String payload) {
-    publish(topic, (uint8_t*)payload.c_str(), (int)payload.length());
-}
-
 // ============================================================
-// UWB TWR 프레임 전송 — 수정 포인트 3종 적용
+// UWB TX 유틸리티
 // ============================================================
 
-// POLL_ACK 전송
-// 폴링 방식이므로 setTransmitData 전에 forceTRxOff() 필수
-// (인터럽트 방식 예제와 달리 폴링 방식에서의 RX→TX 전환 안정화)
-void sendPollAckFrame() {
-    memset(rangeFrame, 0, sizeof(rangeFrame));
-    rangeFrame[0] = UWB_POLL_ACK;
-
-    DW1000Ng::forceTRxOff();                                 // RX→TX 전환 안정화
-    DW1000Ng::setTransmitData(rangeFrame, UWB_RANGE_FRAME_LEN);
-    DW1000Ng::startTransmit(TransmitMode::IMMEDIATE);
-
-    const uint32_t deadline = millis() + 100;                // [fix-1] delay() 없음
-    while (!DW1000Ng::isTransmitDone()) {
-        if ((int32_t)(millis() - deadline) > 0) {
-            Serial.println("[UWB] POLL_ACK 전송 타임아웃");
-            DW1000Ng::forceTRxOff();
-            DW1000Ng::startReceive();
-            rangingProtocolFailed = true;
-            return;
-        }
-    }
-    timePollAckSent = DW1000Ng::getTransmitTimestamp();     // clearTransmitStatus() 전에 취득
-    DW1000Ng::clearTransmitStatus();
-    DW1000Ng::startReceive();                                // [fix-3] 반이중 수신 복귀
-}
-
-// [fix-1][fix-2][fix-3] RANGE_REPORT 전송
-void sendRangeReportFrame(float meters) {
-    memset(rangeFrame, 0, sizeof(rangeFrame));
-    rangeFrame[0] = UWB_RANGE_REPORT;
-    float encodedDistance = meters * DISTANCE_OF_RADIO_INV;
-    memcpy(rangeFrame + 1, &encodedDistance, sizeof(float));
-    rangeFrame[5] = CAR_ID;
-
-    DW1000Ng::forceTRxOff();                                 // [fix-2]
-    DW1000Ng::setTransmitData(rangeFrame, UWB_RANGE_FRAME_LEN);
-    DW1000Ng::startTransmit(TransmitMode::IMMEDIATE);
-
-    const uint32_t deadline = millis() + 100;                // [fix-1]
-    while (!DW1000Ng::isTransmitDone()) {
-        if ((int32_t)(millis() - deadline) > 0) {
-            Serial.println("[UWB] RANGE_REPORT 전송 타임아웃");
-            break;
-        }
-    }
-    DW1000Ng::clearTransmitStatus();
-    DW1000Ng::startReceive();                                // [fix-3]
-}
-
-void sendRangeFailedFrame() {
-    memset(rangeFrame, 0, sizeof(rangeFrame));
-    rangeFrame[0] = UWB_RANGE_FAILED;
-
-    DW1000Ng::forceTRxOff();                                 // [fix-2]
-    DW1000Ng::setTransmitData(rangeFrame, UWB_RANGE_FRAME_LEN);
-    DW1000Ng::startTransmit(TransmitMode::IMMEDIATE);
-
-    const uint32_t deadline = millis() + 100;                // [fix-1]
-    while (!DW1000Ng::isTransmitDone()) {
-        if ((int32_t)(millis() - deadline) > 0) {
-            Serial.println("[UWB] RANGE_FAILED 전송 타임아웃");
-            break;
-        }
-    }
-    DW1000Ng::clearTransmitStatus();
-    DW1000Ng::startReceive();                                // [fix-3]
-}
-
-// [fix-1][fix-2] ACK 전송 (MQTT QoS AT_LEAST_ONCE 응답)
+// ACK 전송 (MQTT QoS AT_LEAST_ONCE 응답)
 void sendAck(uint16_t msgId) {
     uint8_t buffer[11];
     int pos = 0;
@@ -416,88 +351,9 @@ void sendAck(uint16_t msgId) {
     DW1000Ng::startReceive();  // ACK TX 완료 후 RX 복귀
 }
 
-// [fix-2] MODE_NOTIFY 전송
-void sendModeNotifyFrame(uint8_t mode) {
-    byte notifyFrame[UWB_RANGE_FRAME_LEN] = {0};
-    notifyFrame[0] = (byte)UWB_MODE_NOTIFY;
-    notifyFrame[1] = CAR_ID;
-    notifyFrame[2] = mode;
-
-    DW1000Ng::forceTRxOff();                                 // [fix-2]
-    DW1000Ng::setTransmitData(notifyFrame, UWB_RANGE_FRAME_LEN);
-    DW1000Ng::startTransmit(TransmitMode::IMMEDIATE);
-
-    const uint32_t deadline = millis() + 100;
-    while (!DW1000Ng::isTransmitDone()) {
-        if ((int32_t)(millis() - deadline) > 0) {
-            Serial.println("[UWB] MODE_NOTIFY 전송 타임아웃");
-            break;
-        }
-    }
-    DW1000Ng::clearTransmitStatus();
-    DW1000Ng::startReceive();
-    Serial.printf("[UWB] MODE_NOTIFY 전송: car=%u mode=%u\n", CAR_ID, mode);
-}
-
 // ============================================================
-// UWB 수신 처리 (motor.ino processMessages 구조 동일)
+// UWB 수신 처리
 // ============================================================
-// rxTimestamp: processMessages에서 clearReceiveStatus 전에 이미 취득한 값
-bool handleRangingFrame(uint8_t* data, int len, uint64_t rxTimestamp) {
-    if (len < 1) return false;
-    
-    byte msgId = data[0];
-    if (msgId == UWB_POLL || msgId == UWB_RANGE) {
-        // 정확히 일치(==) 대신, 최소 길이(>=)만 만족하면 통과시킴 (CRC 바이트 무시)
-        if (len < UWB_RANGE_FRAME_LEN) {
-            Serial.println("[UWB] 에러: TWR 프레임 길이가 너무 짧습니다.");
-            return false;
-        }
-        
-        if (msgId == UWB_POLL) {
-            rangingProtocolFailed = false;
-            timePollReceived = rxTimestamp;
-            // Serial.println("[UWB] POLL 수신 → POLL_ACK 전송 중...");
-            sendPollAckFrame();
-            // Serial.println("[UWB] POLL_ACK 전송 완료 → RANGE 대기");
-            waitingForRange = true;
-            return true;
-        }
-
-        // UWB_RANGE 수신 처리
-        uint64_t timeRangeReceived = rxTimestamp;
-        waitingForRange = false;
-        Serial.println("[UWB] RANGE 수신 → 거리 계산 중...");
-        if (!rangingProtocolFailed) {
-            uint64_t timePollSent        = DW1000NgUtils::bytesAsValue(data + 1,  LENGTH_TIMESTAMP);
-            uint64_t timePollAckReceived = DW1000NgUtils::bytesAsValue(data + 6,  LENGTH_TIMESTAMP);
-            uint64_t timeRangeSent       = DW1000NgUtils::bytesAsValue(data + 11, LENGTH_TIMESTAMP);
-
-            double distance = DW1000NgRanging::computeRangeAsymmetric(
-                timePollSent, timePollReceived,
-                timePollAckSent, timePollAckReceived,
-                timeRangeSent, timeRangeReceived);
-            distance = DW1000NgRanging::correctRange(distance);
-            Serial.printf("[UWB] 계산된 거리: %.3f m\n", distance);
-
-            if (distance <= 0.0 || distance > 100.0) {
-                Serial.printf("[UWB] 범위 밖 (%.3f m) → RANGE_FAILED 전송\n", distance);
-                sendRangeFailedFrame();
-            } else {
-                Serial.printf("[UWB] 유효 거리 → RANGE_REPORT 전송: %.3f m\n", distance);
-                sendRangeReportFrame((float)distance);
-                lastComputedRangeMeters = (float)distance;
-                publish("telemetry/range/last", String((float)distance, 3));
-            }
-        } else {
-            Serial.println("[UWB] rangingProtocolFailed=true → RANGE_FAILED 전송");
-            sendRangeFailedFrame();
-        }
-        return true;
-    }
-    return false;
-}
-
 bool parseMessage(uint8_t* data, int len) {
 
     if (len < 11) return false; // 최소 헤더 길이 검사
@@ -580,8 +436,6 @@ void handlePublish(uint16_t msgId, uint8_t qos, String topic, uint8_t* payload, 
                 controlMode = HTTP_CONTROL;
                 Serial.println("[FSM] Mode: HTTP_CONTROL (HTTP ENABLED)");
             }
-            pendingModeNotify = true;
-            pendingMode = (uint8_t)controlMode;
         }
     }
 
@@ -650,13 +504,6 @@ void handlePublish(uint16_t msgId, uint8_t qos, String topic, uint8_t* payload, 
         }
     }
 
-    // ── command/range_probe: 거리 조회 (필터 없음, 즉시 처리) ──
-    else if (topic == "command/range_probe") {
-        if (lastComputedRangeMeters >= 0.0f)
-            publish("telemetry/range/last", String(lastComputedRangeMeters, 3));
-        else
-            publish("telemetry/range/last", "-1");
-    }
 
     // ── 기타 토픽 (필터 없음) ──────────────────────────────────
     else {
@@ -665,18 +512,10 @@ void handlePublish(uint16_t msgId, uint8_t qos, String topic, uint8_t* payload, 
 }
 
 void processMessages() {
-    
     if (!DW1000Ng::isReceiveDone()) return;
 
     int dataLen = DW1000Ng::getReceivedDataLength();
-    numReceived++;
-
-    // ── 진단: 수신된 모든 프레임 덤프 ──────────────────────────
-    Serial.printf("[RX#%d] len=%d  data: ", numReceived, dataLen);
-    // 내용은 아래서 읽은 후 출력하므로 일단 len만
-
     if (dataLen > (int)sizeof(recvBuffer) || dataLen < 1) {
-        Serial.printf("← INVALID SIZE\n");
         DW1000Ng::clearReceiveStatus();
         DW1000Ng::startReceive();
         return;
@@ -684,29 +523,14 @@ void processMessages() {
 
     byte tempBuffer[dataLen];
     DW1000Ng::getReceivedData(tempBuffer, dataLen);
+    DW1000Ng::clearReceiveStatus();
 
-    uint64_t rxTimestamp = DW1000Ng::getReceiveTimestamp();  // (1)
-    DW1000Ng::clearReceiveStatus();                          // (2)
-
-    // 덤프 출력
-    for (int i = 0; i < dataLen && i < 16; i++) Serial.printf("%02X ", tempBuffer[i]);
-    if (dataLen > 16) Serial.print("...");
-    Serial.println();
-
-    bool handledAsRanging = handleRangingFrame(tempBuffer, dataLen, rxTimestamp);
-
-    if (!handledAsRanging) {
-        if (tempBuffer[0] == START_BYTE) {
-            if (parseMessage(tempBuffer, dataLen)) {
-                // Serial.println("[UWB] MQTT Message Parsed Successfully.");
-            } else {
-                Serial.println("[UWB] MQTT Parsing Failed (CRC or Format Error).");
-            }
+    if (tempBuffer[0] == START_BYTE) {
+        if (!parseMessage(tempBuffer, dataLen)) {
+            Serial.println("[UWB] Parse failed (CRC or format error)");
         }
-        DW1000Ng::startReceive();
     }
-    // Ranging 경로: sendPollAckFrame / sendRangeReportFrame / sendRangeFailedFrame
-    // 내부에서 이미 startReceive() 호출됨
+    DW1000Ng::startReceive();
 }
 
 // ============================================================
@@ -723,6 +547,13 @@ void setup() {
     DW1000Ng::setDeviceAddress(CAR_ID);
     DW1000Ng::setNetworkId(10);
     DW1000Ng::setAntennaDelay(16114);  // 캘리브레이션 실측값 (16436 → 16114)
+
+    Serial.println("[DWM] 연결 점검 시작...");
+    if (isDwmConnected()) {
+        Serial.println("[DWM] 연결 상태: OK (DW1000 응답 정상)");
+    } else {
+        Serial.println("[DWM] 연결 상태: ERROR (배선/SPI 전원 점검 필요)");
+    }
 
     char msg[128];
     DW1000Ng::getPrintableDeviceIdentifier(msg);
@@ -744,6 +575,8 @@ void setup() {
     server.on("/",     handleRoot);
     server.on("/up",   handleSpeedUp);
     server.on("/down", handleSpeedDown);
+    server.on("/emergency/on",  handleEmergencyOn);
+    server.on("/emergency/off", handleEmergencyOff);
     server.begin();
     Serial.println("Web server started");
 
@@ -751,8 +584,6 @@ void setup() {
     subscribe("command/controlled");
     subscribe("command/motor");
     subscribe("command/led");
-    subscribe("command/range_probe");
-    subscribe("status/ranging");
 
     // UWB 수신 시작 (CLAUDE.md §8)
     DW1000Ng::startReceive();
@@ -762,17 +593,7 @@ void setup() {
 
 // CLAUDE.md §4.3 loop() 구조
 void loop() {
-    // 진단: loop() 생존 확인 + isReceiveDone 상태 (1초 주기)
     server.handleClient();       // HTTP 클라이언트 처리
-
     processMessages();           // UWB 수신 처리
-
-    // processMessages() 완료 후 UWB MODE_NOTIFY 전송 (수신 버퍼 오염 방지)
-    if (pendingModeNotify) {
-        pendingModeNotify = false;
-        sendModeNotifyFrame(pendingMode);
-    }
-
     updateMotorSpeed(currentDirection);  // 모터 가감속
-    // (waitingForRange 중 강제 RX 재초기화 제거 — RANGE 도달 타이밍 방해됨)
 }
